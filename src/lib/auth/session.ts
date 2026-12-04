@@ -10,7 +10,7 @@ import { cache } from "react";
 import { KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { verifyPassword } from "@/lib/auth/password-hash";
-import { enterUserContext, runUnscoped } from "@/lib/auth/user-context";
+import { ensureUserContextBox, enterUserContext, runUnscoped, type UserContext } from "@/lib/auth/user-context";
 import { env } from "@/lib/env";
 import { deriveKey } from "@/lib/keys";
 import { prisma } from "@/lib/prisma";
@@ -168,12 +168,7 @@ export async function startSession({
   });
 }
 
-/**
- * The current session, or null when the request isn't signed in or the user
- * account has been disabled/deleted or had its password changed. Also enters
- * the active user's tenant context (`enterUserContext`) for the request.
- */
-export const getSession = cache(async (): Promise<Session | null> => {
+const loadSession = cache(async (): Promise<Session | null> => {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   const decoded = await decryptTokenPayload(token, sessionTokenOptions());
   if (!decoded) return null;
@@ -184,12 +179,6 @@ export const getSession = cache(async (): Promise<Session | null> => {
     if (!user || user.disabledAt !== null) return null;
     if (passwordFingerprint(user.passwordHash) !== pwd) return null;
 
-    enterUserContext({
-      userId: user.id,
-      role: user.role,
-      allowGlobalKeys: user.allowGlobalKeys,
-      keyPreference: user.keyPreference,
-    });
     return {
       ...session,
       userId: user.id,
@@ -211,12 +200,6 @@ export const getSession = cache(async (): Promise<Session | null> => {
       }),
     );
     if (admin) {
-      enterUserContext({
-        userId: admin.id,
-        role: admin.role,
-        allowGlobalKeys: admin.allowGlobalKeys,
-        keyPreference: admin.keyPreference,
-      });
       return {
         ...session,
         userId: admin.id,
@@ -236,6 +219,27 @@ export const getSession = cache(async (): Promise<Session | null> => {
     role: session.role ?? UserRole.ADMIN,
   };
 });
+
+/**
+ * The current session, or null when the request isn't signed in or the user
+ * account has been disabled/deleted or had its password changed. Also enters
+ * the active user's tenant context (`enterUserContext`) for the request.
+ */
+export async function getSession(): Promise<Session | null> {
+  const box = ensureUserContextBox();
+  const session = await loadSession();
+  if (session?.userId) {
+    const ctx: UserContext = {
+      userId: session.userId,
+      role: session.role ?? UserRole.USER,
+      allowGlobalKeys: session.allowGlobalKeys ?? false,
+      keyPreference: session.keyPreference ?? null,
+    };
+    box.context = ctx;
+    enterUserContext(ctx);
+  }
+  return session;
+}
 
 /**
  * The current session, for pages and layouts: sends the visitor to /login

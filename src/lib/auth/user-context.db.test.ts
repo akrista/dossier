@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
-import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { KeyPreference, UserRole } from "@/generated/prisma/enums";
+import { ensureUserContextBox, enterUserContext, getUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 const db = createTestClient();
@@ -59,6 +60,50 @@ describe("per-user Prisma tenant scoping", () => {
       expect((await db.application.findMany()).map((a) => a.company)).toEqual(["Acme"]);
       const themes = await db.theme.findMany({ orderBy: { name: "asc" } });
       expect(themes.map((t) => t.name)).toEqual(["Alice Theme", "Editorial"]);
+    });
+  });
+
+  it("persists enterUserContext across await and runUnscoped boundaries inside async session helpers", async () => {
+    async function simulateAsyncVerifySession(userId: string) {
+      const box = ensureUserContextBox();
+      await Promise.resolve();
+      await runUnscoped(async () => {
+        await Promise.resolve();
+      });
+      const ctx = {
+        userId,
+        role: UserRole.USER,
+        allowGlobalKeys: false,
+        keyPreference: KeyPreference.USER_FIRST,
+      };
+      box.context = ctx;
+      enterUserContext(ctx);
+    }
+
+    await simulateAsyncVerifySession("carlos-user-id");
+    await Promise.resolve();
+    expect(getUserContext()).toEqual({
+      userId: "carlos-user-id",
+      role: UserRole.USER,
+      allowGlobalKeys: false,
+      keyPreference: KeyPreference.USER_FIRST,
+    });
+
+    await db.profileField.upsert({
+      where: { userId_key: { userId: "", key: "name" } },
+      create: { key: "name", value: "Carlos Anderson" },
+      update: { value: "Carlos Anderson" },
+    });
+
+    await runUnscoped(async () => {
+      const rows = await db.profileField.findMany({ where: { key: "name" } });
+      expect(rows).toEqual([
+        expect.objectContaining({
+          userId: "carlos-user-id",
+          key: "name",
+          value: "Carlos Anderson",
+        }),
+      ]);
     });
   });
 });

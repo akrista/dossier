@@ -10,7 +10,6 @@ import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { Toggle } from "@/components/ui/toggle";
 import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { PROVIDER_OPTIONS } from "@/lib/ai/provider-options";
 import { JOB_SOURCES, JSEARCH_HOSTS, type JobSource } from "@/lib/job-search/search";
@@ -24,6 +23,21 @@ import {
   updateUserAccess,
 } from "./actions";
 import type { AdminGlobalSettingsSummary, AdminUserSummary } from "./data";
+
+export type UserKeyPolicy = "BYOK_ONLY" | "USER_FIRST" | "GLOBAL_FIRST";
+
+export function policyOfUser(user: Pick<AdminUserSummary, "allowGlobalKeys" | "keyPreference">): UserKeyPolicy {
+  if (!user.allowGlobalKeys) return "BYOK_ONLY";
+  return user.keyPreference === KeyPreference.GLOBAL_FIRST ? "GLOBAL_FIRST" : "USER_FIRST";
+}
+
+export function flagsForPolicy(policy: UserKeyPolicy): { allowGlobalKeys: boolean; keyPreference: KeyPreference | null } {
+  if (policy === "BYOK_ONLY") return { allowGlobalKeys: false, keyPreference: null };
+  return {
+    allowGlobalKeys: true,
+    keyPreference: policy === "GLOBAL_FIRST" ? KeyPreference.GLOBAL_FIRST : KeyPreference.USER_FIRST,
+  };
+}
 
 export function AdminScreen({
   initialUsers,
@@ -41,12 +55,11 @@ export function AdminScreen({
   const [newEmail, setNewEmail] = useState("");
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState<UserRole>(UserRole.USER);
-  const [newAllowGlobal, setNewAllowGlobal] = useState(false);
+  const [newKeyPolicy, setNewKeyPolicy] = useState<UserKeyPolicy>("BYOK_ONLY");
   const [newPassword, setNewPassword] = useState("");
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
 
   // Global key settings state
-  const [globalPref, setGlobalPref] = useState<KeyPreference>(initialGlobal.keyPreference);
   const [globalAiProvider, setGlobalAiProvider] = useState<AiProvider>(initialGlobal.ai.provider);
   const [globalAiUrl, setGlobalAiUrl] = useState(initialGlobal.ai.baseUrl);
   const [globalAiModel, setGlobalAiModel] = useState(initialGlobal.ai.model);
@@ -77,7 +90,7 @@ export function AdminScreen({
           email: newEmail,
           name: newName || undefined,
           role: newRole,
-          allowGlobalKeys: newAllowGlobal,
+          ...flagsForPolicy(newKeyPolicy),
           password: newPassword.trim() ? newPassword : undefined,
         }),
       );
@@ -102,7 +115,6 @@ export function AdminScreen({
     startTransition(async () => {
       const res = toastResult(
         await saveGlobalKeySettings({
-          keyPreference: globalPref,
           aiProvider: globalAiProvider,
           aiBaseUrl: globalAiUrl,
           aiModel: globalAiModel,
@@ -318,12 +330,15 @@ export function AdminScreen({
                 placeholder="Leave blank to generate invite link"
               />
               <div className="sm:col-span-2">
-                <Toggle
-                  label="Allow global keys"
-                  description="When enabled, this user can use the server's global AI and job-search keys according to the key priority policy. When off, they must bring their own keys (BYOK)."
-                  checked={newAllowGlobal}
-                  onCheckedChange={setNewAllowGlobal}
-                />
+                <Select
+                  label="Key policy"
+                  value={newKeyPolicy}
+                  onChange={(e) => setNewKeyPolicy(e.target.value as UserKeyPolicy)}
+                >
+                  <option value="BYOK_ONLY">User key only (BYOK required)</option>
+                  <option value="USER_FIRST">User key first (fallback to global)</option>
+                  <option value="GLOBAL_FIRST">Global key first (fallback to user)</option>
+                </Select>
               </div>
               <div className="sm:col-span-2">
                 <Button type="submit" disabled={pending}>
@@ -479,27 +494,20 @@ export function AdminScreen({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-4 border-t border-line pt-3 sm:grid-cols-3">
-                  <Toggle
-                    label="Allow global keys"
-                    description="Permit fallback to global keys"
-                    checked={user.allowGlobalKeys}
-                    onCheckedChange={(allowGlobalKeys) => handleToggleUserFlag(user.id, { userId: user.id, allowGlobalKeys })}
-                  />
+                <div className="grid grid-cols-1 gap-4 border-t border-line pt-3 sm:grid-cols-2">
                   <Select
-                    label="Key priority override"
-                    value={user.keyPreference ?? "INHERIT"}
-                    onChange={(e) => {
-                      const val = e.target.value;
+                    label="Key policy"
+                    value={policyOfUser(user)}
+                    onChange={(e) =>
                       handleToggleUserFlag(user.id, {
                         userId: user.id,
-                        keyPreference: val === "INHERIT" ? null : (val as KeyPreference),
-                      });
-                    }}
+                        ...flagsForPolicy(e.target.value as UserKeyPolicy),
+                      })
+                    }
                   >
-                    <option value="INHERIT">Inherit global default ({globalPref})</option>
-                    <option value={KeyPreference.USER_FIRST}>User key first (fallback to global)</option>
-                    <option value={KeyPreference.GLOBAL_FIRST}>Global key first (fallback to user)</option>
+                    <option value="BYOK_ONLY">User key only (BYOK required)</option>
+                    <option value="USER_FIRST">User key first (fallback to global)</option>
+                    <option value="GLOBAL_FIRST">Global key first (fallback to user)</option>
                   </Select>
                   <Select
                     label="Role"
@@ -585,21 +593,6 @@ export function AdminScreen({
           </h2>
           <Card>
             <form onSubmit={handleSaveGlobal} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <Select
-                  label="Default key priority policy"
-                  value={globalPref}
-                  onChange={(e) => setGlobalPref(e.target.value as KeyPreference)}
-                >
-                  <option value={KeyPreference.USER_FIRST}>
-                    User key first — use the user&apos;s own BYOK key first, and fail over to global keys on error
-                  </option>
-                  <option value={KeyPreference.GLOBAL_FIRST}>
-                    Global key first — use global keys first, and fail over to the user&apos;s BYOK key on error
-                  </option>
-                </Select>
-              </div>
-
               <Select
                 label="Global AI provider"
                 value={globalAiProvider}

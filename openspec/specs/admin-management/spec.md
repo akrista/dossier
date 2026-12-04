@@ -14,11 +14,11 @@ The system SHALL restrict `/admin` routes, user/key management actions, and inst
 - **THEN** the system denies access with a `403`/unauthorized error and does not expose user lists or global settings
 
 ### Requirement: Admin user lifecycle management
-The system SHALL allow an `ADMIN` user to list all users (with `lastSignInAt`, creation date, and non-draft application counts), create a user (with password or invite link), update a user's `email`/username and `name`, change role or enabled status, set a password, generate or revoke an invite link, and delete a user with their data. An administrator SHALL NOT disable, demote, or delete the last active `ADMIN` account.
+The system SHALL allow an `ADMIN` user to list all users (with `lastSignInAt`, creation date, and non-draft application counts), create a user (with password or invite link and a unified key policy), update a user's `email`/username and `name`, change role, key policy, or enabled status, set a password, generate or revoke an invite link, and delete a user with their data. An administrator SHALL NOT disable, demote, or delete the last active `ADMIN` account.
 
 #### Scenario: Admin creates a user with an invite link or initial password
-- **WHEN** an administrator creates a user with an email/username, role, `allowGlobalKeys` setting, and either a direct password or invite option
-- **THEN** the system creates the `User` record and returns the one-time invite URL (if requested) for the administrator to share
+- **WHEN** an administrator creates a user with an email/username, role, key policy (`User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)`), and either a direct password or invite option
+- **THEN** the system creates the `User` record with the corresponding `allowGlobalKeys` and `keyPreference` values and returns the one-time invite URL (if requested) for the administrator to share
 
 #### Scenario: Admin updates a user's login identifier or display name
 - **WHEN** an administrator updates a user's `email`/username to a unique identifier or updates their `name` in `/admin`
@@ -37,11 +37,11 @@ The system SHALL allow an `ADMIN` user to list all users (with `lastSignInAt`, c
 - **THEN** the system rejects the action with a clear error message
 
 ### Requirement: Admin management of global keys, priority policy, and per-user key overrides
-The system SHALL allow an `ADMIN` user to configure or clear global AI and job-search keys, set the instance default `keyPreference` (`USER_FIRST` or `GLOBAL_FIRST`), toggle `allowGlobalKeys` and per-user `keyPreference` for any user, and directly set or clear a specific user's BYOK AI or job-search keys without revealing stored plaintext keys.
+The system SHALL allow an `ADMIN` user to configure or clear global AI and job-search keys, select a unified per-user key policy (`User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)`) for any user without a separate `Allow global keys` toggle or `Inherit` option (defaulting global-key users to `USER_FIRST`), and directly set or clear a specific user's BYOK AI or job-search keys without revealing stored plaintext keys.
 
-#### Scenario: Admin configures global keys and `USER_FIRST` priority
-- **WHEN** an administrator saves a global AI or job-search key and selects `USER_FIRST` as the key priority
-- **THEN** users with `allowGlobalKeys = true` use their own BYOK key first and automatically fail over to the saved global key when their own key is absent or fails
+#### Scenario: Admin selects a user's key policy
+- **WHEN** an administrator selects `User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)` on a user card in `/admin`
+- **THEN** the system atomically updates `allowGlobalKeys` and `keyPreference` (`false`/`null`, `true`/`USER_FIRST`, or `true`/`GLOBAL_FIRST` respectively), and users with `allowGlobalKeys = true` and `keyPreference = null` default to `USER_FIRST`
 
 #### Scenario: Admin clears a stored global key
 - **WHEN** an administrator clears the global AI, JSearch, or Adzuna key in `/admin`

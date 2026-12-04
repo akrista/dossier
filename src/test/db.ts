@@ -1,6 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 
 import { PrismaClient } from "@/generated/prisma/client";
+import { resetUserContext } from "@/lib/auth/user-context";
 import { wrapTenantClient } from "@/lib/tenant-prisma";
 
 /**
@@ -28,6 +29,7 @@ export function createTestClient(): PrismaClient {
 
 /** Empties every table, so each test starts from a blank database. */
 export async function resetDatabase(db: PrismaClient): Promise<void> {
+  resetUserContext();
   const tables = await db.$queryRaw<{ tablename: string }[]>`
     SELECT tablename FROM pg_tables
     WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 
 import { passwordFingerprint } from "@/lib/auth/session";
-import { currentUserId, enterUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { currentUserId, ensureUserContextBox, enterUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { deriveKey } from "@/lib/keys";
 import { prisma } from "@/lib/prisma";
 import { loadSettings } from "@/lib/settings-data";
@@ -213,6 +213,7 @@ export async function refresh({ refreshToken, clientId }: { refreshToken: string
 
 /** Whether a bearer token lets Claude use Dossier now; the client it was issued to, if so. */
 export async function verifyAccessToken(token: string | null | undefined): Promise<{ clientId: string; userId?: string } | null> {
+  const box = ensureUserContextBox();
   const claims = await verify("access", token);
   const uid = typeof claims?.uid === "string" ? claims.uid : undefined;
   const current = await stamp(uid);
@@ -220,12 +221,14 @@ export async function verifyAccessToken(token: string | null | undefined): Promi
   if (uid && (prisma as { user?: unknown }).user) {
     const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: uid } }));
     if (user) {
-      enterUserContext({
+      const ctx = {
         userId: user.id,
         role: user.role,
         allowGlobalKeys: user.allowGlobalKeys,
         keyPreference: user.keyPreference,
-      });
+      };
+      box.context = ctx;
+      enterUserContext(ctx);
     }
   }
   return { clientId: String(claims.cid ?? ""), ...(uid ? { userId: uid } : {}) };

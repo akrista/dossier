@@ -91,5 +91,19 @@ describe("AdminScreen", () => {
     expect(screen.getByRole("button", { name: "Clear global AI key" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear global JSearch key" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Global keys & failover policy" })).toBeInTheDocument();
+
+    // Unified per-user Key policy selects (no separate Allow global keys toggle or Inherit option)
+    expect(screen.queryByText("Allow global keys")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Inherit global default/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Default key priority policy")).not.toBeInTheDocument();
+
+    const keyPolicySelects = screen.getAllByLabelText("Key policy") as HTMLSelectElement[];
+    // 1 in Create user form + 2 on user cards
+    expect(keyPolicySelects).toHaveLength(3);
+    expect(keyPolicySelects[0].value).toBe("BYOK_ONLY");
+    // admin-1 has allowGlobalKeys: true, keyPreference: null -> defaults to USER_FIRST
+    expect(keyPolicySelects[1].value).toBe("USER_FIRST");
+    // user-1 has allowGlobalKeys: false -> BYOK_ONLY
+    expect(keyPolicySelects[2].value).toBe("BYOK_ONLY");
   });
 });

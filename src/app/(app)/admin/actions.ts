@@ -47,6 +47,7 @@ export const createUser = adminAction(
 
     const passwordHash = password ? await hashPassword(password) : "";
     const invite = password ? null : createInviteToken();
+    const effectiveKeyPreference = allowGlobalKeys ? (keyPreference ?? KeyPreference.USER_FIRST) : null;
 
     const created = await runUnscoped(() =>
       prisma.user.create({
@@ -55,7 +56,7 @@ export const createUser = adminAction(
           name: name?.trim() || normalizedEmail,
           role,
           allowGlobalKeys,
-          keyPreference: keyPreference ?? null,
+          keyPreference: effectiveKeyPreference,
           passwordHash,
           inviteTokenHash: invite?.tokenHash ?? null,
           inviteExpiresAt: invite?.expiresAt ?? null,
@@ -110,6 +111,13 @@ export const updateUserAccess = adminAction(
     }
 
     const effectiveEmail = normalizedEmail ?? target.email;
+    const updatingKeyPolicy = allowGlobalKeys !== undefined || keyPreference !== undefined;
+    const nextAllowGlobal = allowGlobalKeys !== undefined ? allowGlobalKeys : target.allowGlobalKeys;
+    const nextKeyPreference = !nextAllowGlobal
+      ? null
+      : keyPreference !== undefined
+        ? (keyPreference ?? KeyPreference.USER_FIRST)
+        : (target.keyPreference ?? KeyPreference.USER_FIRST);
 
     await runUnscoped(() =>
       prisma.user.update({
@@ -118,8 +126,7 @@ export const updateUserAccess = adminAction(
           ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
           ...(name !== undefined ? { name: name || effectiveEmail } : {}),
           ...(role !== undefined ? { role } : {}),
-          ...(allowGlobalKeys !== undefined ? { allowGlobalKeys } : {}),
-          ...(keyPreference !== undefined ? { keyPreference } : {}),
+          ...(updatingKeyPolicy ? { allowGlobalKeys: nextAllowGlobal, keyPreference: nextKeyPreference } : {}),
           ...(disabled !== undefined ? { disabledAt: disabled ? new Date() : null } : {}),
         },
       }),

@@ -49,7 +49,7 @@ services:
     env_file: .env
     environment:
       PORT: '3000'
-      DATABASE_URL: postgresql://${USER}:${PASSWORD}@${DB_HOST:-postgis}:${PORT:-5432}/${DB_NAME:-dossier}
+      DATABASE_URL: postgresql://${DB_USER}:${PASSWORD}@${DB_HOST:-postgis}:${PORT:-5432}/${DB_NAME:-dossier}
       DOSSIER_PASSWORD: ${DOSSIER_PASSWORD}
       DOSSIER_SECRET: ${DOSSIER_SECRET}
       TZ: ${TZ:-America/Caracas}

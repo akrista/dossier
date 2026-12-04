@@ -110,6 +110,12 @@ describe("Admin actions (Task 5.1)", () => {
 
     const bob = await runUnscoped(() => prisma().user.findUniqueOrThrow({ where: { id: direct.data.userId } }));
     expect(await verifyPassword("super-secret-password", bob.passwordHash)).toBe(true);
+    expect(bob.allowGlobalKeys).toBe(false);
+    expect(bob.keyPreference).toBeNull();
+
+    const alice = await runUnscoped(() => prisma().user.findUniqueOrThrow({ where: { id: invited.data.userId } }));
+    expect(alice.allowGlobalKeys).toBe(true);
+    expect(alice.keyPreference).toBe(KeyPreference.USER_FIRST);
   });
 
   it("protects the last active ADMIN from being disabled, demoted, or deleted", async () => {
@@ -151,6 +157,33 @@ describe("Admin actions (Task 5.1)", () => {
         disabled: true,
       }),
     ).toEqual({ ok: true, data: null });
+
+    const afterGlobalFirst = await runUnscoped(() => prisma().user.findUniqueOrThrow({ where: { id: userId } }));
+    expect(afterGlobalFirst.allowGlobalKeys).toBe(true);
+    expect(afterGlobalFirst.keyPreference).toBe(KeyPreference.GLOBAL_FIRST);
+
+    // Switching to allowGlobalKeys = true with null keyPreference defaults to USER_FIRST
+    expect(
+      await updateUserAccess({
+        userId,
+        allowGlobalKeys: true,
+        keyPreference: null,
+      }),
+    ).toEqual({ ok: true, data: null });
+    const afterUserFirstDefault = await runUnscoped(() => prisma().user.findUniqueOrThrow({ where: { id: userId } }));
+    expect(afterUserFirstDefault.allowGlobalKeys).toBe(true);
+    expect(afterUserFirstDefault.keyPreference).toBe(KeyPreference.USER_FIRST);
+
+    // Switching to BYOK only (allowGlobalKeys = false) clears keyPreference to null
+    expect(
+      await updateUserAccess({
+        userId,
+        allowGlobalKeys: false,
+      }),
+    ).toEqual({ ok: true, data: null });
+    const afterByokOnly = await runUnscoped(() => prisma().user.findUniqueOrThrow({ where: { id: userId } }));
+    expect(afterByokOnly.allowGlobalKeys).toBe(false);
+    expect(afterByokOnly.keyPreference).toBeNull();
 
     const reset = await resetUserCredentials({ userId });
     expect(reset.ok).toBe(true);

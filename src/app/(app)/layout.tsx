@@ -32,7 +32,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   after(() => rememberBrowserTimeZone(zone));
 
   const [name, settings, jar] = await Promise.all([loadProfileName(), loadSettings(), cookies()]);
-  const userName = name.trim() || session.userName?.trim() || session.userEmail?.trim() || "New user";
+  const userName = session.userName?.trim() || name.trim() || session.userEmail?.trim() || "New user";
   // Replies waiting for an answer or a link, on the Inbox item; the job agent's finds and drafts on its own (E16-6).
   const [waiting, agent] = await Promise.all([inboxCount().catch(() => 0), countAgentQueue().catch(() => 0)]);
 

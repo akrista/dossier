@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { UserRole } from "@/generated/prisma/enums";
 import { getSession, type Session } from "@/lib/auth/session";
+import { runWithUserContext } from "@/lib/auth/user-context";
 import { logServerError } from "@/lib/log";
 import { messages } from "@/lib/messages";
 
@@ -53,7 +54,18 @@ export function action<S extends z.ZodType, T>(
   return async (input) => {
     const session = await getSession();
     if (!session) return { ok: false, error: messages.signedOut };
-    return run(schema, input, (data, toast) => handler(data, { session, toast }));
+    const invoke = () => run(schema, input, (data, toast) => handler(data, { session, toast }));
+    return session.userId
+      ? runWithUserContext(
+          {
+            userId: session.userId,
+            role: session.role ?? UserRole.USER,
+            allowGlobalKeys: session.allowGlobalKeys ?? false,
+            keyPreference: session.keyPreference ?? null,
+          },
+          invoke,
+        )
+      : invoke();
   };
 }
 
@@ -68,7 +80,18 @@ export function adminAction<S extends z.ZodType, T>(
     const session = await getSession();
     if (!session) return { ok: false, error: messages.signedOut };
     if (session.role && session.role !== UserRole.ADMIN) return { ok: false, error: messages.forbidden };
-    return run(schema, input, (data, toast) => handler(data, { session, toast }));
+    const invoke = () => run(schema, input, (data, toast) => handler(data, { session, toast }));
+    return session.userId
+      ? runWithUserContext(
+          {
+            userId: session.userId,
+            role: session.role ?? UserRole.ADMIN,
+            allowGlobalKeys: session.allowGlobalKeys ?? true,
+            keyPreference: session.keyPreference ?? null,
+          },
+          invoke,
+        )
+      : invoke();
   };
 }
 
