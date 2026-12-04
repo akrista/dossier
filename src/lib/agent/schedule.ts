@@ -12,6 +12,8 @@ import { loadSettings } from "@/lib/settings-data";
 import { lastKnownTimeZone } from "@/lib/time-zone";
 
 import { AGENT_JOB_KEY, agentScanJob } from "./jobs";
+import { agentSlots } from "./run";
+import { nextSourceBudgetAt, runLimitProblem } from "./runs";
 
 // The job agent's daily run (E16-4): a timer in this process, like the
 // nightly backups and the inbox check, so it's only right with one instance.
@@ -35,15 +37,23 @@ export function scheduledRunDue(now: Date, hour: number, timeZone: string, runs:
   return now >= dueOn(dayOf(now, timeZone), hour, timeZone) && !ranToday(runs, now, timeZone);
 }
 
-/** When the next scheduled run starts: today's, if it's still to come, else tomorrow's. */
-export function nextAgentRun(now: Date, hour: number, timeZone: string, runs: readonly AgentRun[]): Date {
+/** Today's run (or tomorrow's after any run today), deferred until the whole
+ * enabled-search batch fits the rolling budget. The daily hour/timezone is
+ * unchanged; a defer is not a second schedule and never runs a subset.
+ */
+export function nextAgentRun(now: Date, hour: number, timeZone: string, runs: readonly AgentRun[], slots: readonly string[] = []): Date {
   const today = dayOf(now, timeZone);
   if (!ranToday(runs, now, timeZone)) {
     const due = dueOn(today, hour, timeZone);
     // Overdue: the next check starts it.
+    const eligible = nextSourceBudgetAt(runs, now, slots);
+    // Budget expiry has its own wake-up, not another full 15-minute tick.
+    if (eligible > now) return new Date(Math.max(due.getTime(), eligible.getTime()));
     return due > now ? due : new Date(Math.ceil(now.getTime() / EVERY_MS) * EVERY_MS);
   }
-  return dueOn(addDays(today, 1), hour, timeZone);
+  const due = dueOn(addDays(today, 1), hour, timeZone);
+  const eligible = nextSourceBudgetAt(runs, due, slots);
+  return new Date(Math.max(due.getTime(), eligible.getTime()));
 }
 
 /** Starts the day's run when it's due and none is queued or running. */
@@ -51,6 +61,8 @@ export async function startDueRun(now = new Date()): Promise<string | null> {
   const settings = await loadSettings();
   if (!settings.agentEnabled) return null;
   if (!scheduledRunDue(now, settings.agentHour, await lastKnownTimeZone(), settings.agentRuns)) return null;
+  const slots = await agentSlots();
+  if (slots.length === 0 || runLimitProblem(settings.agentRuns, now, { manual: false, slots })) return null;
   if ((await findUnfinishedJobs(AGENT_JOB_KEY)).length > 0) return null;
   return startJob(agentScanJob, { manual: false }, { key: AGENT_JOB_KEY });
 }
@@ -66,33 +78,59 @@ export async function resetInterruptedDrafts(): Promise<number> {
   return count;
 }
 
-async function startDueRunsForAllUsers(now = new Date()): Promise<void> {
-  if (!(prisma as { user?: unknown }).user) {
-    await startDueRun(now);
-    return;
-  }
-  const users = await runUnscoped(() =>
-    prisma.user.findMany({
-      where: { disabledAt: null },
-      select: { id: true, role: true, allowGlobalKeys: true, keyPreference: true },
-    }),
-  );
-  if (users.length === 0) {
-    await startDueRun(now);
-    return;
-  }
-  for (const user of users) {
-    await runWithUserId(user.id, () => startDueRun(now), user);
-  }
+const globalForAgent = globalThis as unknown as {
+  agentTimer?: ReturnType<typeof setInterval>;
+  agentBudgetTimer?: ReturnType<typeof setTimeout>;
+};
+
+async function checkCurrentUserAgentSchedule(): Promise<number | null> {
+  await startDueRun();
+  const now = new Date();
+  const settings = await loadSettings();
+  if (!settings.agentEnabled || !scheduledRunDue(now, settings.agentHour, await lastKnownTimeZone(), settings.agentRuns)) return null;
+  const wait = nextSourceBudgetAt(settings.agentRuns, now, await agentSlots()).getTime() - now.getTime();
+  return wait > 0 && wait <= EVERY_MS ? wait : null;
 }
 
-const globalForAgent = globalThis as unknown as { agentTimer?: ReturnType<typeof setInterval> };
+/** Wake at quota expiry too: a run starting seconds after yesterday's tick
+ * must not push every subsequent daily run another 15 minutes later.
+ */
+export async function checkAgentSchedule(): Promise<void> {
+  if (globalForAgent.agentBudgetTimer) clearTimeout(globalForAgent.agentBudgetTimer);
+  let minWait: number | null = null;
+  const recordWait = (wait: number | null) => {
+    if (wait !== null && (minWait === null || wait < minWait)) minWait = wait;
+  };
+
+  if ((prisma as { user?: unknown }).user) {
+    const users = await runUnscoped(() =>
+      prisma.user.findMany({
+        where: { disabledAt: null },
+        select: { id: true, role: true, allowGlobalKeys: true, keyPreference: true },
+      }),
+    );
+    if (users.length > 0) {
+      for (const user of users) {
+        recordWait(await runWithUserId(user.id, () => checkCurrentUserAgentSchedule(), user));
+      }
+    } else {
+      recordWait(await checkCurrentUserAgentSchedule());
+    }
+  } else {
+    recordWait(await checkCurrentUserAgentSchedule());
+  }
+
+  if (minWait !== null) {
+    globalForAgent.agentBudgetTimer = setTimeout(() => void checkAgentSchedule().catch((error: unknown) => logServerError("job agent schedule", error)), minWait);
+    globalForAgent.agentBudgetTimer.unref?.();
+  }
+}
 
 /** Starts the timer, once per process (dev reloads keep the one they have). */
 export function startAgentSchedule(): void {
   if (globalForAgent.agentTimer) return;
   void resetInterruptedDrafts().catch((error: unknown) => logServerError("job agent", error));
-  const check = () => void startDueRunsForAllUsers().catch((error: unknown) => logServerError("job agent schedule", error));
+  const check = () => void checkAgentSchedule().catch((error: unknown) => logServerError("job agent schedule", error));
   globalForAgent.agentTimer = setInterval(check, EVERY_MS);
   // Don't keep the process alive just for this.
   globalForAgent.agentTimer.unref?.();

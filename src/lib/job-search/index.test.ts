@@ -39,6 +39,16 @@ describe("searchPostings", () => {
     expect(requests).toHaveLength(3);
   });
 
+  it("leaves out postings clearly for another level, whatever the source could filter (public issue 59)", async () => {
+    stubFetch(() => json(jsearchV2Page));
+    // The fixture: a Senior Product Designer, and a UX Researcher whose posting doesn't say.
+    const junior = await searchPostings("JSEARCH", ninja, { ...query, experience: "junior" });
+    expect(junior.postings.map((posting) => posting.title)).toEqual(["UX Researcher"]);
+    const senior = await searchPostings("JSEARCH", ninja, { ...query, experience: "senior" });
+    expect(senior.postings.map((posting) => posting.title)).toEqual(["Senior Product Designer, Payments", "UX Researcher"]);
+    expect((await searchPostings("JSEARCH", ninja, query)).postings).toHaveLength(2);
+  });
+
   it("doesn't keep failures", async () => {
     let status = 503;
     const requests = stubFetch(() => json(jsearchV2LastPage, { status }));
@@ -105,14 +115,20 @@ describe("testSource", () => {
 });
 
 describe("askSource & fullText runtime key failover", () => {
-  const makeConfig = (key: string): configMod.JobSearchConfig => ({
-    source: "JSEARCH",
-    saved: true,
-    jsearch: { key, host: "openwebninja", keyState: "set" },
-    adzuna: { appId: "", key: null, keyState: "none" },
-    arbeitsagentur: { offered: true, acceptedAt: null },
-    freehire: { url: "https://freehire.me" },
-  });
+  const makeConfig = (key: string): configMod.JobSearchConfig =>
+    configMod.resolveJobSearchConfig(
+      {
+        portals: { JSEARCH: { on: true, fields: { host: "openwebninja" }, acceptedAt: null } },
+        portalKeysEnc: {},
+        jobSource: null,
+        jsearchKeyEnc: null,
+        jsearchHost: "openwebninja",
+        adzunaAppId: null,
+        adzunaKeyEnc: null,
+        arbeitsagenturAcceptedAt: null,
+      },
+      { DOSSIER_JSEARCH_KEY: key, DOSSIER_JSEARCH_HOST: "openwebninja" },
+    );
 
   it("retries askSource with the secondary key when the primary fails with key, quota, or unavailable", async () => {
     vi.spyOn(configMod, "loadJobSearchConfigChain").mockResolvedValue([makeConfig("ak_primary"), makeConfig("ak_secondary")]);

@@ -15,13 +15,22 @@ export const GLOBAL_SETTING_KEYS = new Set([
   "baseUrl",
   "model",
   "apiKeyEnc",
+  "aiTimeoutSeconds",
   "keyPreference",
+  "portals",
+  "portalKeysEnc",
+  "portalWithdrawalsKept",
   "jobSource",
   "jsearchKeyEnc",
   "jsearchHost",
   "adzunaAppId",
   "adzunaKeyEnc",
   "arbeitsagenturAcceptedAt",
+  "scorer",
+  "typesafeKeyEnc",
+  "decisionsKeyEnc",
+  "openrouterScoringKeyEnc",
+  "openrouterScoringModel",
   "googleClientId",
   "googleClientSecretEnc",
   "nightlyBackup",
@@ -32,6 +41,8 @@ export const GLOBAL_SETTING_KEYS = new Set([
   "latestVersionUrl",
   "updateCheckDay",
   "updateDismissed",
+  "announcementFeed",
+  "announcementsDismissed",
   "usagePingId",
   "usagePingDay",
   "usagePingChoice",
@@ -76,18 +87,24 @@ export async function ensureInitialAdmin(
       const claimWhere = { userId: "" };
       const claimData = { userId: admin.id };
 
+      await tx.profile.updateMany({ where: claimWhere, data: claimData });
       await tx.profileField.updateMany({ where: claimWhere, data: claimData });
       await tx.skill.updateMany({ where: claimWhere, data: claimData });
       await tx.language.updateMany({ where: claimWhere, data: claimData });
       await tx.experience.updateMany({ where: claimWhere, data: claimData });
       await tx.project.updateMany({ where: claimWhere, data: claimData });
       await tx.education.updateMany({ where: claimWhere, data: claimData });
+      await tx.certification.updateMany({ where: claimWhere, data: claimData });
       await tx.publication.updateMany({ where: claimWhere, data: claimData });
       await tx.reference.updateMany({ where: claimWhere, data: claimData });
+      await tx.customSection.updateMany({ where: claimWhere, data: claimData });
+      await tx.customItem.updateMany({ where: claimWhere, data: claimData });
       await tx.fact.updateMany({ where: claimWhere, data: claimData });
       await tx.application.updateMany({ where: claimWhere, data: claimData });
       await tx.posting.updateMany({ where: claimWhere, data: claimData });
+      await tx.installedPortal.updateMany({ where: claimWhere, data: claimData });
       await tx.claudePaste.updateMany({ where: claimWhere, data: claimData });
+      await tx.agentSearch.updateMany({ where: claimWhere, data: claimData });
       await tx.agentCandidate.updateMany({ where: claimWhere, data: claimData });
       await tx.postingScore.updateMany({ where: claimWhere, data: claimData });
       await tx.postingSearch.updateMany({ where: claimWhere, data: claimData });
@@ -95,6 +112,9 @@ export async function ensureInitialAdmin(
       await tx.startupBlock.updateMany({ where: claimWhere, data: claimData });
       await tx.emailMessage.updateMany({ where: claimWhere, data: claimData });
       await tx.job.updateMany({ where: claimWhere, data: claimData });
+      await tx.aiUsage.updateMany({ where: claimWhere, data: claimData });
+      await tx.notificationChannel.updateMany({ where: claimWhere, data: claimData });
+      await tx.notificationDelivery.updateMany({ where: claimWhere, data: claimData });
 
       await tx.theme.updateMany({
         where: { builtIn: false, userId: "" },

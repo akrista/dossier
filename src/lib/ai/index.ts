@@ -1,6 +1,7 @@
 import "server-only";
 
 import { AiProvider } from "@/generated/prisma/enums";
+import { recordUsage } from "@/lib/usage-data";
 
 import { loadAiConfigChain, type AiConfig } from "./config";
 import { AiError, type AiErrorKind } from "./errors";
@@ -13,7 +14,7 @@ import { MistralProvider } from "./providers/mistral";
 import { OpenAICompatibleProvider } from "./providers/openai-compatible";
 
 export { AiError } from "./errors";
-export type { AIProvider, ChatMessage, CompletionRequest, JsonCompletionRequest } from "./provider";
+export type { AIProvider } from "./provider";
 
 const FAILOVER_ERROR_KINDS = new Set<AiErrorKind>([
   "auth",
@@ -76,21 +77,24 @@ export class FailoverAIProvider implements AIProvider {
   }
 }
 
-/** A provider for `config`. A saved key that can't be read stops hosted providers with a clear message. */
+/**
+ * A provider for `config`, keeping each answer's tokens for the Usage screen.
+ * A saved key that can't be read stops hosted providers with a clear message.
+ */
 export function createProvider(config: AiConfig): AIProvider {
   const { provider, baseUrl, model, apiKey, apiKeyProblem, timeoutMs } = config;
   if (apiKeyProblem && providerOption(provider).apiKey) throw AiError.config(apiKeyProblem);
   switch (provider) {
     case AiProvider.LOCAL:
-      return new LocalProvider(baseUrl, model, timeoutMs);
+      return new LocalProvider(baseUrl, model, timeoutMs, recordUsage);
     case AiProvider.OPENAI:
-      return new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs);
+      return new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs, recordUsage);
     case AiProvider.ANTHROPIC:
-      return new AnthropicProvider(baseUrl, apiKey, model, timeoutMs);
+      return new AnthropicProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
     case AiProvider.MISTRAL:
-      return new MistralProvider(baseUrl, apiKey, model, timeoutMs);
+      return new MistralProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
     case AiProvider.LMSTUDIO:
-      return new LmStudioProvider(baseUrl, apiKey, model, timeoutMs);
+      return new LmStudioProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
   }
 }
 

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { PROVIDER_OPTIONS } from "@/lib/ai/provider-options";
-import { JOB_SOURCES, JSEARCH_HOSTS, type JobSource } from "@/lib/job-search/search";
+import { JOB_SOURCES, JSEARCH_HOSTS } from "@/lib/job-search/search";
 
 import {
   createUser,
@@ -64,7 +64,7 @@ export function AdminScreen({
   const [globalAiUrl, setGlobalAiUrl] = useState(initialGlobal.ai.baseUrl);
   const [globalAiModel, setGlobalAiModel] = useState(initialGlobal.ai.model);
   const [globalAiKey, setGlobalAiKey] = useState("");
-  const [globalJobSource, setGlobalJobSource] = useState<JobSource | "OFF">(initialGlobal.jobSearch.source);
+  const [globalJobSource, setGlobalJobSource] = useState<(typeof JOB_SOURCES)[number] | "OFF">(initialGlobal.jobSearch.source);
   const [globalJsearchHost, setGlobalJsearchHost] = useState(initialGlobal.jobSearch.jsearch.host);
   const [globalJsearchKey, setGlobalJsearchKey] = useState("");
   const [globalAdzunaAppId, setGlobalAdzunaAppId] = useState(initialGlobal.jobSearch.adzuna.appId);
@@ -639,7 +639,7 @@ export function AdminScreen({
               <Select
                 label="Global job search source"
                 value={globalJobSource}
-                onChange={(e) => setGlobalJobSource(e.target.value as JobSource | "OFF")}
+                onChange={(e) => setGlobalJobSource(e.target.value as (typeof JOB_SOURCES)[number] | "OFF")}
               >
                 <option value="OFF">Off</option>
                 {JOB_SOURCES.map((s) => (

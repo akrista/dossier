@@ -6,8 +6,9 @@ import { keyStateOf, resolveAiConfig } from "@/lib/ai/config";
 import type { AiSettingsView, KeyState } from "@/lib/ai/provider-options";
 import { runUnscoped } from "@/lib/auth/user-context";
 import { env } from "@/lib/env";
-import { jobSearchView, resolveJobSearchConfig } from "@/lib/job-search/config";
-import type { JobKeyState, JobSearchSettingsView } from "@/lib/job-search/sources";
+import { portalSetup, resolveJobSearchConfig } from "@/lib/job-search/config";
+import { JOB_SOURCES, type JSearchHost } from "@/lib/job-search/search";
+import type { JobKeyState } from "@/lib/job-search/sources";
 import { prisma } from "@/lib/prisma";
 import { decryptSecret, JOB_SOURCE_KEY, SecretUnreadable } from "@/lib/secrets";
 import { loadGlobalSettings, loadUserSettings } from "@/lib/settings-data";
@@ -32,10 +33,18 @@ export type AdminUserSummary = {
   createdAt: string;
 };
 
+export type AdminJobSearchSummary = {
+  source: (typeof JOB_SOURCES)[number] | "OFF";
+  jsearch: { host: JSearchHost; keyState: JobKeyState };
+  adzuna: { appId: string; keyState: JobKeyState };
+  arbeitsagentur: { offered: boolean; acceptedAt: string | null };
+  freehire: { host: string };
+};
+
 export type AdminGlobalSettingsSummary = {
   keyPreference: KeyPreference;
-  ai: AiSettingsView;
-  jobSearch: JobSearchSettingsView;
+  ai: Pick<AiSettingsView, "provider" | "baseUrl" | "model" | "keyState">;
+  jobSearch: AdminJobSearchSummary;
 };
 
 function jobKeyStateOf(stored: string | null): JobKeyState {
@@ -91,9 +100,9 @@ export async function loadAdminDashboardData(): Promise<{
       invitePending: Boolean(user.inviteTokenHash && user.inviteExpiresAt && user.inviteExpiresAt > now),
       aiProvider: settings.provider,
       aiKeyState: settings.apiKeyEnc ? apiKeyState(settings.apiKeyEnc) : "none",
-      jsearchKeyState: jobKeyStateOf(settings.jsearchKeyEnc),
-      adzunaAppId: settings.adzunaAppId ?? "",
-      adzunaKeyState: jobKeyStateOf(settings.adzunaKeyEnc),
+      jsearchKeyState: jobKeyStateOf(settings.portalKeysEnc.JSEARCH?.key ?? settings.jsearchKeyEnc),
+      adzunaAppId: settings.portals?.ADZUNA?.fields.appId ?? settings.adzunaAppId ?? "",
+      adzunaKeyState: jobKeyStateOf(settings.portalKeysEnc.ADZUNA?.key ?? settings.adzunaKeyEnc),
       lastSignInAt: user.lastSignInAt ? user.lastSignInAt.toISOString() : null,
       applicationCount: countByUserId.get(user.id) ?? 0,
       createdAt: user.createdAt.toISOString(),
@@ -103,6 +112,13 @@ export async function loadAdminDashboardData(): Promise<{
   const globalSaved = await loadGlobalSettings();
   const resolvedGlobalAi = resolveAiConfig(globalSaved, env);
   const resolvedGlobalJobs = resolveJobSearchConfig(globalSaved, env);
+  const jsearchPortal = portalSetup(resolvedGlobalJobs, "JSEARCH")!;
+  const adzunaPortal = portalSetup(resolvedGlobalJobs, "ADZUNA")!;
+  const baPortal = portalSetup(resolvedGlobalJobs, "ARBEITSAGENTUR")!;
+  const activeSource =
+    resolvedGlobalJobs.portals.find((portal): portal is typeof portal & { id: (typeof JOB_SOURCES)[number] } =>
+      portal.on && (JOB_SOURCES as readonly string[]).includes(portal.id),
+    )?.id ?? "OFF";
 
   return {
     users: summaries,
@@ -114,7 +130,22 @@ export async function loadAdminDashboardData(): Promise<{
         model: resolvedGlobalAi.model ?? "",
         keyState: keyStateOf(globalSaved, resolvedGlobalAi),
       },
-      jobSearch: jobSearchView(resolvedGlobalJobs),
+      jobSearch: {
+        source: activeSource,
+        jsearch: {
+          host: (jsearchPortal.fields.host as JSearchHost | undefined) ?? "openwebninja",
+          keyState: jsearchPortal.keys.key?.state ?? "none",
+        },
+        adzuna: {
+          appId: adzunaPortal.fields.appId ?? "",
+          keyState: adzunaPortal.keys.key?.state ?? "none",
+        },
+        arbeitsagentur: {
+          offered: baPortal.offered,
+          acceptedAt: baPortal.acceptedAt,
+        },
+        freehire: { host: new URL(resolvedGlobalJobs.freehire.url).host },
+      },
     },
   };
 }

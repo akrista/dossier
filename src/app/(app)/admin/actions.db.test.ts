@@ -145,8 +145,9 @@ describe("Admin actions (Task 5.1)", () => {
     const userId = created.data.userId;
 
     await runWithUserId(userId, async () => {
+      const profile = await prisma().profile.create({ data: { name: "Member Profile" } });
       await prisma().application.create({ data: { company: "Acme", role: "Designer" } });
-      await prisma().skill.create({ data: { name: "Figma" } });
+      await prisma().skill.create({ data: { profileId: profile.id, name: "Figma" } });
     });
 
     expect(

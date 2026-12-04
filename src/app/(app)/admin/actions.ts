@@ -196,10 +196,14 @@ export const deleteUser = adminAction(
     await runUnscoped(() =>
       prisma.$transaction(async (tx) => {
         await tx.job.deleteMany({ where: { userId } });
+        await tx.aiUsage.deleteMany({ where: { userId } });
         await tx.posting.deleteMany({ where: { userId } });
         await tx.postingSearch.deleteMany({ where: { userId } });
+        await tx.installedPortal.deleteMany({ where: { userId } });
+        await tx.notificationChannel.deleteMany({ where: { userId } });
         await tx.claudePaste.deleteMany({ where: { userId } });
         await tx.agentCandidate.deleteMany({ where: { userId } });
+        await tx.agentSearch.deleteMany({ where: { userId } });
         await tx.postingScore.deleteMany({ where: { userId } });
         await tx.startup.deleteMany({ where: { userId } });
         await tx.startupBlock.deleteMany({ where: { userId } });
@@ -210,8 +214,11 @@ export const deleteUser = adminAction(
         await tx.skill.deleteMany({ where: { userId } });
         await tx.language.deleteMany({ where: { userId } });
         await tx.education.deleteMany({ where: { userId } });
+        await tx.certification.deleteMany({ where: { userId } });
         await tx.publication.deleteMany({ where: { userId } });
         await tx.reference.deleteMany({ where: { userId } });
+        await tx.customSection.deleteMany({ where: { userId } });
+        await tx.profile.deleteMany({ where: { userId } });
         await tx.fact.deleteMany({ where: { userId } });
         await tx.profileField.deleteMany({ where: { userId } });
         await tx.theme.deleteMany({ where: { userId, builtIn: false } });
@@ -259,12 +266,38 @@ export const setUserApiKeys = adminAction(
     if (!target) throw new ActionError("User not found.");
 
     const current = await loadUserSettings(userId);
+    const nextJsearchEnc =
+      jsearchKey !== undefined ? applySecretChange(JOB_SOURCE_KEY, current.portalKeysEnc.JSEARCH?.key ?? current.jsearchKeyEnc, jsearchKey) : undefined;
+    const nextAdzunaEnc =
+      adzunaKey !== undefined ? applySecretChange(JOB_SOURCE_KEY, current.portalKeysEnc.ADZUNA?.key ?? current.adzunaKeyEnc, adzunaKey) : undefined;
+    const nextPortalKeys = { ...current.portalKeysEnc };
+    if (nextJsearchEnc !== undefined) {
+      if (nextJsearchEnc) nextPortalKeys.JSEARCH = { ...nextPortalKeys.JSEARCH, key: nextJsearchEnc };
+      else delete nextPortalKeys.JSEARCH;
+    }
+    if (nextAdzunaEnc !== undefined) {
+      if (nextAdzunaEnc) nextPortalKeys.ADZUNA = { ...nextPortalKeys.ADZUNA, key: nextAdzunaEnc };
+      else delete nextPortalKeys.ADZUNA;
+    }
+    const nextPortals =
+      current.portals && adzunaAppId !== undefined
+        ? {
+            ...current.portals,
+            ADZUNA: {
+              ...(current.portals.ADZUNA ?? { on: false, fields: {}, acceptedAt: null }),
+              fields: { ...(current.portals.ADZUNA?.fields ?? {}), ...(adzunaAppId ? { appId: adzunaAppId } : { appId: "" }) },
+            },
+          }
+        : undefined;
+
     await saveUserSettings(userId, {
       ...(aiProvider !== undefined ? { provider: aiProvider } : {}),
       ...(aiKey !== undefined ? { apiKeyEnc: applyApiKeyChange(current.apiKeyEnc, aiKey) } : {}),
-      ...(jsearchKey !== undefined ? { jsearchKeyEnc: applySecretChange(JOB_SOURCE_KEY, current.jsearchKeyEnc, jsearchKey) } : {}),
+      ...(nextJsearchEnc !== undefined ? { jsearchKeyEnc: nextJsearchEnc } : {}),
       ...(adzunaAppId !== undefined ? { adzunaAppId: adzunaAppId || null } : {}),
-      ...(adzunaKey !== undefined ? { adzunaKeyEnc: applySecretChange(JOB_SOURCE_KEY, current.adzunaKeyEnc, adzunaKey) } : {}),
+      ...(nextAdzunaEnc !== undefined ? { adzunaKeyEnc: nextAdzunaEnc } : {}),
+      ...(nextJsearchEnc !== undefined || nextAdzunaEnc !== undefined ? { portalKeysEnc: nextPortalKeys } : {}),
+      ...(nextPortals ? { portals: nextPortals } : {}),
     });
 
     revalidatePath("/admin");
@@ -306,6 +339,35 @@ export const saveGlobalKeySettings = adminAction(
   }),
   async (input) => {
     const current = await loadGlobalSettings();
+    const nextJsearchEnc =
+      input.jsearchKey !== undefined ? applySecretChange(JOB_SOURCE_KEY, current.portalKeysEnc.JSEARCH?.key ?? current.jsearchKeyEnc, input.jsearchKey) : undefined;
+    const nextAdzunaEnc =
+      input.adzunaKey !== undefined ? applySecretChange(JOB_SOURCE_KEY, current.portalKeysEnc.ADZUNA?.key ?? current.adzunaKeyEnc, input.adzunaKey) : undefined;
+    const nextPortalKeys = { ...current.portalKeysEnc };
+    if (nextJsearchEnc !== undefined) {
+      if (nextJsearchEnc) nextPortalKeys.JSEARCH = { ...nextPortalKeys.JSEARCH, key: nextJsearchEnc };
+      else delete nextPortalKeys.JSEARCH;
+    }
+    if (nextAdzunaEnc !== undefined) {
+      if (nextAdzunaEnc) nextPortalKeys.ADZUNA = { ...nextPortalKeys.ADZUNA, key: nextAdzunaEnc };
+      else delete nextPortalKeys.ADZUNA;
+    }
+    const nextPortals =
+      current.portals && (input.jobSource !== undefined || input.jsearchHost !== undefined || input.adzunaAppId !== undefined)
+        ? Object.fromEntries(
+            JOB_SOURCES.map((id) => {
+              const existing = current.portals?.[id] ?? { on: false, fields: {}, acceptedAt: null };
+              const fields = { ...existing.fields };
+              if (id === "JSEARCH" && input.jsearchHost !== undefined) fields.host = input.jsearchHost;
+              if (id === "ADZUNA" && input.adzunaAppId !== undefined) {
+                if (input.adzunaAppId) fields.appId = input.adzunaAppId;
+                else delete fields.appId;
+              }
+              return [id, { ...existing, on: input.jobSource !== undefined ? input.jobSource === id : existing.on, fields }];
+            }),
+          )
+        : undefined;
+
     await saveGlobalSettings({
       ...(input.keyPreference !== undefined ? { keyPreference: input.keyPreference } : {}),
       ...(input.aiProvider !== undefined ? { provider: input.aiProvider } : {}),
@@ -314,9 +376,11 @@ export const saveGlobalKeySettings = adminAction(
       ...(input.aiKey !== undefined ? { apiKeyEnc: applyApiKeyChange(current.apiKeyEnc, input.aiKey) } : {}),
       ...(input.jobSource !== undefined ? { jobSource: input.jobSource } : {}),
       ...(input.jsearchHost !== undefined ? { jsearchHost: input.jsearchHost } : {}),
-      ...(input.jsearchKey !== undefined ? { jsearchKeyEnc: applySecretChange(JOB_SOURCE_KEY, current.jsearchKeyEnc, input.jsearchKey) } : {}),
+      ...(nextJsearchEnc !== undefined ? { jsearchKeyEnc: nextJsearchEnc } : {}),
       ...(input.adzunaAppId !== undefined ? { adzunaAppId: input.adzunaAppId || null } : {}),
-      ...(input.adzunaKey !== undefined ? { adzunaKeyEnc: applySecretChange(JOB_SOURCE_KEY, current.adzunaKeyEnc, input.adzunaKey) } : {}),
+      ...(nextAdzunaEnc !== undefined ? { adzunaKeyEnc: nextAdzunaEnc } : {}),
+      ...(nextJsearchEnc !== undefined || nextAdzunaEnc !== undefined ? { portalKeysEnc: nextPortalKeys } : {}),
+      ...(nextPortals ? { portals: nextPortals } : {}),
     });
 
     revalidatePath("/admin");

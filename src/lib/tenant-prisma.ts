@@ -2,19 +2,25 @@ import { getUserContext } from "@/lib/auth/user-context";
 
 /** Models that carry a `userId` column and are strictly isolated per user. */
 export const TENANT_MODELS = new Set([
+  "profile",
   "profileField",
   "skill",
   "language",
   "experience",
   "project",
   "education",
+  "certification",
   "publication",
   "reference",
+  "customSection",
+  "customItem",
   "fact",
   "setting",
   "application",
   "posting",
+  "installedPortal",
   "claudePaste",
+  "agentSearch",
   "agentCandidate",
   "postingScore",
   "postingSearch",
@@ -22,6 +28,9 @@ export const TENANT_MODELS = new Set([
   "startupBlock",
   "emailMessage",
   "job",
+  "aiUsage",
+  "notificationChannel",
+  "notificationDelivery",
 ]);
 
 const READ_MANY_OPS = new Set(["findMany", "findFirst", "findFirstOrThrow", "count", "aggregate", "groupBy"]);
@@ -49,17 +58,26 @@ function scopeUniqueWhere(model: string, where: AnyRecord | undefined, userId: s
     if (!compound.userId) next.userId_key = { ...compound, userId };
   }
 
-  if ((model === "skill" || model === "language") && typeof next.name === "string" && !("userId_name" in next)) {
+  if (model === "installedPortal" && typeof next.id === "string" && !("userId_id" in next)) {
+    const id = next.id;
+    delete next.id;
+    next.userId_id = { userId, id };
+  } else if (model === "installedPortal" && next.userId_id && typeof next.userId_id === "object") {
+    const compound = next.userId_id as AnyRecord;
+    if (!compound.userId) next.userId_id = { ...compound, userId };
+  }
+
+  if (model === "language" && typeof next.name === "string" && !("userId_name" in next)) {
     const name = next.name;
     delete next.name;
     next.userId_name = { userId, name };
-  } else if ((model === "skill" || model === "language") && next.userId_name && typeof next.userId_name === "object") {
+  } else if (model === "language" && next.userId_name && typeof next.userId_name === "object") {
     const compound = next.userId_name as AnyRecord;
     if (!compound.userId) next.userId_name = { ...compound, userId };
   }
 
   if (
-    (model === "posting" || model === "postingScore" || model === "startup" || model === "agentCandidate") &&
+    (model === "posting" || model === "startup" || model === "agentCandidate") &&
     next.source_externalId &&
     typeof next.source_externalId === "object" &&
     !("userId_source_externalId" in next)
@@ -70,6 +88,20 @@ function scopeUniqueWhere(model: string, where: AnyRecord | undefined, userId: s
   } else if (next.userId_source_externalId && typeof next.userId_source_externalId === "object") {
     const compound = next.userId_source_externalId as AnyRecord;
     if (!compound.userId) next.userId_source_externalId = { ...compound, userId };
+  }
+
+  if (
+    model === "postingScore" &&
+    next.source_externalId_profileId &&
+    typeof next.source_externalId_profileId === "object" &&
+    !("userId_source_externalId_profileId" in next)
+  ) {
+    const compound = next.source_externalId_profileId as AnyRecord;
+    delete next.source_externalId_profileId;
+    next.userId_source_externalId_profileId = { userId, ...compound };
+  } else if (next.userId_source_externalId_profileId && typeof next.userId_source_externalId_profileId === "object") {
+    const compound = next.userId_source_externalId_profileId as AnyRecord;
+    if (!compound.userId) next.userId_source_externalId_profileId = { ...compound, userId };
   }
 
   if (model === "agentCandidate" && typeof next.dedupeKey === "string" && !("userId_dedupeKey" in next)) {
@@ -101,8 +133,10 @@ function scopeUniqueWhere(model: string, where: AnyRecord | undefined, userId: s
 
   const hasCompound =
     "userId_key" in next ||
+    "userId_id" in next ||
     "userId_name" in next ||
     "userId_source_externalId" in next ||
+    "userId_source_externalId_profileId" in next ||
     "userId_dedupeKey" in next ||
     "userId_gmailId" in next ||
     "userId_hash" in next;
@@ -127,6 +161,12 @@ function scopeModelArgs(model: string, op: string, rawArgs: unknown): unknown {
           const key = where.key;
           delete where.key;
           where.userId_key = { userId: typeof where.userId === "string" ? where.userId : userId, key };
+          delete where.userId;
+          args.where = where;
+        } else if (model === "installedPortal" && typeof where.id === "string" && !("userId_id" in where)) {
+          const id = where.id;
+          delete where.id;
+          where.userId_id = { userId: typeof where.userId === "string" ? where.userId : userId, id };
           delete where.userId;
           args.where = where;
         }

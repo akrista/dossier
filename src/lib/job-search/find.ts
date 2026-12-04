@@ -1,9 +1,9 @@
 import "server-only";
 
-import { credentialsChainFor, loadJobSearchConfigChain, requestContext } from "./config";
+import { credentialsChainFor, enabledPortals, loadJobSearchConfigChain, requestContext } from "./config";
 import { JobSearchError, type JobSearchProblem } from "./errors";
 import { postingDetails, searchPostings } from "./index";
-import type { FoundPosting, JobSource, SearchPage, SearchProblem, SearchQuery } from "./search";
+import { isJobSource, type FoundPosting, type JobSource, type SearchPage, type SearchProblem, type SearchQuery } from "./search";
 
 // Asking a job source from Find jobs (E14-6): a page of postings, or what
 // went wrong in words for the screen. Kept searches are in
@@ -25,8 +25,8 @@ export async function askSource(
 ): Promise<({ ok: true; source: JobSource } & SearchPage) | SearchProblem> {
   const configs = await loadJobSearchConfigChain();
   const [primary] = configs;
-  const from = source ?? primary.source;
-  if (!from) return { ok: false, problem: "off", message: "Choose where to search in Settings → Job search first." };
+  const from = source ?? enabledPortals(primary)[0];
+  if (!from) return { ok: false, problem: "off", message: "Switch on a portal in Settings → Job search first." };
   if (!query.country) return { ok: false, problem: "no-country", message: "Choose a country to search in." };
   try {
     const creds = credentialsChainFor(configs, from);
@@ -53,8 +53,10 @@ export async function askSource(
  */
 export async function fullText(posting: FoundPosting): Promise<string | null> {
   if (posting.complete) return posting.description;
+  // Read first: it makes the portals the user added known (E23-3). A source that's no longer listed (#269) can't be asked.
+  const configs = await loadJobSearchConfigChain();
+  if (!isJobSource(posting.source)) return null;
   try {
-    const configs = await loadJobSearchConfigChain();
     const creds = credentialsChainFor(configs, posting.source);
     const ctx = requestContext(posting.source);
     try {

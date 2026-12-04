@@ -4,7 +4,7 @@ import { UserRole } from "@/generated/prisma/enums";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { hashPassword, verifyPassword } from "@/lib/auth/password-hash";
 import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
-import { createTestClient, resetDatabase } from "@/test/db";
+import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 
 const db = createTestClient();
 
@@ -17,7 +17,7 @@ describe("ensureInitialAdmin", () => {
 
     await runUnscoped(async () => {
       await db.profileField.create({ data: { userId: "", key: "name", value: "Jane Doe" } });
-      await db.skill.create({ data: { userId: "", name: "TypeScript" } });
+      await db.skill.create({ data: { userId: "", profileId: TEST_PROFILE_ID, name: "TypeScript" } });
       await db.application.create({ data: { userId: "", company: "Acme", role: "Engineer" } });
       await db.theme.create({
         data: { name: "Custom Theme", builtIn: false, userId: "", headFont: "GEIST", bodyFont: "GEIST", accent: "#123456" },

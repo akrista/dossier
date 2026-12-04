@@ -18,12 +18,13 @@ describe("per-user Prisma tenant scoping", () => {
     });
 
     await runWithUserId("alice", async () => {
+      const aliceProfile = await db.profile.create({ data: { name: "Alice Profile" } });
       await db.profileField.upsert({
         where: { userId_key: { userId: "", key: "name" } },
         create: { key: "name", value: "Alice" },
         update: { value: "Alice" },
       });
-      await db.skill.create({ data: { name: "Rust" } });
+      await db.skill.create({ data: { profileId: aliceProfile.id, name: "Rust" } });
       await db.application.create({ data: { company: "Acme", role: "Designer" } });
       await db.setting.upsert({
         where: { userId_key: { userId: "", key: "paper" } },
@@ -42,12 +43,13 @@ describe("per-user Prisma tenant scoping", () => {
       expect(await db.application.count()).toBe(0);
       expect(await db.setting.count()).toBe(0);
 
+      const bobProfile = await db.profile.create({ data: { name: "Bob Profile" } });
       await db.profileField.upsert({
         where: { userId_key: { userId: "", key: "name" } },
         create: { key: "name", value: "Bob" },
         update: { value: "Bob" },
       });
-      await db.skill.create({ data: { name: "Rust" } });
+      await db.skill.create({ data: { profileId: bobProfile.id, name: "Rust" } });
       await db.application.create({ data: { company: "Beta", role: "Engineer" } });
 
       // Bob sees the built-in theme, but not Alice's custom theme.

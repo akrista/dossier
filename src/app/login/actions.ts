@@ -9,12 +9,14 @@ import { ActionError, publicAction } from "@/lib/action";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { clientIp } from "@/lib/auth/client-ip";
 import { hashInviteToken } from "@/lib/auth/invite";
-import { loginWaitMs, recordLoginFailure, recordLoginSuccess } from "@/lib/auth/login-throttle";
+import { knownBrowser, rememberBrowser } from "@/lib/auth/known-browser";
+import { startLoginAttempt } from "@/lib/auth/login-throttle";
 import { safeNextPath } from "@/lib/auth/next-path";
 import { hashPassword } from "@/lib/auth/password-hash";
 import { passwordMatches, startSession } from "@/lib/auth/session";
-import { tooManyAttemptsMessage } from "@/lib/auth/throttle";
+import { pausedForNewBrowsersMessage, tooManyAttemptsMessage } from "@/lib/auth/throttle";
 import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { isDesktopClient } from "@/lib/desktop-client";
 import { prisma } from "@/lib/prisma";
 import { loadProfileName } from "@/lib/profile-data";
 
@@ -22,8 +24,8 @@ import { loginMessages } from "./messages";
 
 /**
  * Signs in a user by email/username and password (or falls back to the initial
- * ADMIN account when identifier is omitted). Failed attempts are rate-limited
- * per IP and globally (AUTH-5).
+ * ADMIN account when identifier is omitted). Attempts are rate-limited per IP
+ * and globally, or per IP and browser for a browser that signed in before (AUTH-5, #334).
  */
 export const signIn = publicAction(
   z.object({
@@ -33,12 +35,18 @@ export const signIn = publicAction(
     next: z.string().optional(),
   }),
   async ({ identifier, password, remember, next }, { toast }) => {
-    const ip = clientIp(await headers());
-    const wait = await loginWaitMs(prisma, ip);
-    if (wait > 0) throw new ActionError(tooManyAttemptsMessage(wait));
-
     if (!password) throw new ActionError(loginMessages.empty);
 
+    const hdrs = await headers();
+    // Counted before the password is checked, so a burst can't get past the limit (#329).
+    const attempt = await startLoginAttempt(prisma, { ip: clientIp(hdrs), browser: await knownBrowser() });
+    if (!attempt.allowed) {
+      const message = attempt.limit === "everyone" ? pausedForNewBrowsersMessage : tooManyAttemptsMessage;
+      throw new ActionError(message(attempt.waitMs));
+    }
+
+    // The desktop app keeps its sign-in across launches (#359); a browser only when asked.
+    const persistent = remember || isDesktopClient(hdrs.get("user-agent"));
     const normalizedId = identifier?.trim().toLowerCase() ?? "";
     const hasUserTable = Boolean((prisma as { user?: unknown }).user);
 
@@ -51,11 +59,10 @@ export const signIn = publicAction(
       );
 
       if (!user || user.disabledAt !== null || !user.passwordHash || !(await passwordMatches(password, user.passwordHash))) {
-        await recordLoginFailure(prisma, ip);
         throw new ActionError(loginMessages.wrong);
       }
 
-      await recordLoginSuccess(prisma, ip);
+      await attempt.succeeded();
       await runUnscoped(() =>
         prisma.user.update({
           where: { id: user.id },
@@ -63,11 +70,12 @@ export const signIn = publicAction(
         }),
       );
       await startSession({
-        persistent: remember,
+        persistent,
         userId: user.id,
         role: user.role,
         passwordHash: user.passwordHash,
       });
+      await rememberBrowser();
 
       const profileName = await runWithUserId(user.id, () => loadProfileName());
       const firstName = (profileName || user.name).trim().split(/\s+/)[0] || "there";
@@ -75,13 +83,11 @@ export const signIn = publicAction(
       return { redirectTo: safeNextPath(next) };
     }
 
-    if (!(await passwordMatches(password))) {
-      await recordLoginFailure(prisma, ip);
-      throw new ActionError(loginMessages.wrong);
-    }
-    await recordLoginSuccess(prisma, ip);
+    if (!(await passwordMatches(password))) throw new ActionError(loginMessages.wrong);
+    await attempt.succeeded();
 
-    await startSession({ persistent: remember });
+    await startSession({ persistent });
+    await rememberBrowser();
     const firstName = (await loadProfileName()).trim().split(/\s+/)[0] || "there";
     toast(`Welcome back, ${firstName}.`);
     return { redirectTo: safeNextPath(next) };
