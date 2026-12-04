@@ -1,7 +1,7 @@
 import "server-only";
 
-import { ApplicationStatus } from "@/generated/prisma/enums";
-import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { ApplicationStatus, UserRole } from "@/generated/prisma/enums";
+import { getUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { dayOf } from "@/lib/calendar-view";
 import { quietApplications } from "@/lib/dashboard";
 import { loadDashboardApplications } from "@/lib/dashboard-data";
@@ -64,8 +64,8 @@ export async function runDailyCheck(now = new Date(), { checkUpdate = () => chec
     await emit("followup.due", { applications: quiet.map(({ application, days }) => ({ id: application.id, title: application.role, company: application.company, days })) }, now);
   }
 
-  // A new version, once per version, while the daily update check is on.
-  if (settings.updateCheck) {
+  // A new version, once per version, while the daily update check is on (admins only).
+  if (settings.updateCheck && getUserContext().role === UserRole.ADMIN) {
     await checkUpdate();
     const latest = await loadSettings();
     const update = availableUpdate(latest);

@@ -20,13 +20,14 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
-vi.mock("@/lib/env", () => ({ env: {} }));
+const envConfig = vi.hoisted(() => ({ DOSSIER_RELEASES_REPO: undefined as string | undefined }));
+vi.mock("@/lib/env", () => ({ env: envConfig }));
 
 const prisma = () => db.client!;
-const page = (version: string) => `https://github.com/AienTech/dossier/releases/tag/v${version}`;
+const page = (version: string) => `https://github.com/akrista/dossier/releases/tag/akrista-v${version}`;
 /** A fetch that answers like GitHub's latest release. */
 const answer = (status: number, body: unknown) => vi.fn<typeof fetch>(async () => Response.json(body, { status }));
-const releaseOf = (version: string) => answer(200, { tag_name: `v${version}`, html_url: page(version) });
+const releaseOf = (version: string) => answer(200, { tag_name: `akrista-v${version}`, html_url: page(version) });
 const morning = new Date("2026-10-18T08:00:00Z");
 const evening = new Date("2026-10-18T21:00:00Z");
 const nextDay = new Date("2026-10-19T00:30:00Z");
@@ -34,6 +35,7 @@ const nextDay = new Date("2026-10-19T00:30:00Z");
 const restart = () => delete (globalThis as { updateCheckDay?: string }).updateCheckDay;
 
 beforeEach(async () => {
+  envConfig.DOSSIER_RELEASES_REPO = undefined;
   restart();
   await resetDatabase(prisma());
 });
@@ -44,6 +46,7 @@ describe("isNewer", () => {
   it("compares versions number by number", () => {
     expect(isNewer("1.10.0", "1.9.2")).toBe(true);
     expect(isNewer("v0.2.0", "0.1.0")).toBe(true);
+    expect(isNewer("akrista-v0.3.0", "0.2.0")).toBe(true);
     expect(isNewer("0.1.0", "0.1.0")).toBe(false);
     expect(isNewer("0.1.0-beta", "0.1.0")).toBe(false);
     expect(isNewer("0.0.9", "0.1.0")).toBe(false);
@@ -54,7 +57,7 @@ describe("latestRelease (E10-9)", () => {
   it("asks GitHub for the latest release and nothing else", async () => {
     const fetch = releaseOf("0.2.0");
     expect(await latestRelease(fetch)).toEqual({ version: "0.2.0", url: page("0.2.0") });
-    expect(fetch).toHaveBeenCalledWith("https://api.github.com/repos/AienTech/dossier/releases/latest", expect.objectContaining({ cache: "no-store" }));
+    expect(fetch).toHaveBeenCalledWith("https://api.github.com/repos/akrista/dossier/releases/latest", expect.objectContaining({ cache: "no-store" }));
     const [, init] = fetch.mock.calls[0];
     expect(init?.method ?? "GET").toBe("GET");
     expect(init?.body).toBeUndefined();
@@ -63,7 +66,18 @@ describe("latestRelease (E10-9)", () => {
   it("asks the fake for the end-to-end tests instead, when set", async () => {
     const fetch = releaseOf("0.2.0");
     await latestRelease(fetch, "http://localhost:3998/github");
-    expect(fetch.mock.calls[0][0]).toBe("http://localhost:3998/github/repos/AienTech/dossier/releases/latest");
+    expect(fetch.mock.calls[0][0]).toBe("http://localhost:3998/github/repos/akrista/dossier/releases/latest");
+  });
+
+  it("supports overriding DOSSIER_RELEASES_REPO or disabling checks with off", async () => {
+    envConfig.DOSSIER_RELEASES_REPO = "custom-org/custom-dossier";
+    const customFetch = answer(200, { tag_name: "v1.0.0", html_url: "https://github.com/custom-org/custom-dossier/releases/tag/v1.0.0" });
+    expect(await latestRelease(customFetch)).toEqual({ version: "1.0.0", url: "https://github.com/custom-org/custom-dossier/releases/tag/v1.0.0" });
+
+    envConfig.DOSSIER_RELEASES_REPO = "off";
+    const neverCalled = vi.fn<typeof fetch>();
+    expect(await latestRelease(neverCalled)).toBeNull();
+    expect(neverCalled).not.toHaveBeenCalled();
   });
 
   it("can't tell offline, without a release, or from an answer that isn't one", async () => {

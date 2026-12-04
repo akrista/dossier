@@ -23,6 +23,9 @@ export type UpdatesView = {
   daily: boolean;
   /** A newer release than this one, if a check has found one. */
   available: Release | null;
+  /** True when DOSSIER_RELEASES_REPO=off disables GitHub update checks. */
+  disabled?: boolean;
+  upgradeGuideUrl?: string;
 };
 
 /** The usage ping as the server sees it (#172). */
@@ -136,42 +139,46 @@ export function AboutSection({
               onCheckedChange={switchPing}
             />
           </Card>
-          <Card padding="none" className="px-7 py-4">
-            <Toggle
-              label="Check for updates daily"
-              description={
-                daily
-                  ? "Once on each day Dossier is used, the server asks GitHub for the latest release, and the sidebar says when a newer one is out."
-                  : "Off. Dossier only checks when you press Check for updates."
-              }
-              checked={daily}
-              onCheckedChange={switchDaily}
-            />
-          </Card>
-          <div className="flex flex-wrap items-center gap-3.5">
-            <Button variant="secondary" aria-disabled={check.status === "checking" || undefined} onClick={() => check.status !== "checking" && void run()}>
-              {check.status === "checking" ? "Checking…" : "Check for updates"}
-            </Button>
-            <p role="status" className="text-control text-muted">
-              {check.status === "latest" && "You're on the latest version."}
-              {check.status === "unknown" && "Couldn't check for updates right now."}
-              {check.status === "newer" && (
-                <>
-                  Version {check.version} is available.{" "}
-                  <a href={check.url} target="_blank" rel="noopener noreferrer" className={LINK}>
-                    See what&apos;s new{" "}
-                    <span className="sr-only">(opens in a new tab)</span>
-                  </a>
-                  {" · "}
-                  <a href={UPGRADE_GUIDE_URL} target="_blank" rel="noopener noreferrer" className={LINK}>
-                    How to update{" "}
-                    <span className="sr-only">(opens in a new tab)</span>
-                  </a>
-                </>
-              )}
-            </p>
-          </div>
-          <p className="text-meta text-muted">Checking asks GitHub for the latest release and sends nothing about you or this install, daily or when you press it.</p>
+          {!updates.disabled && (
+            <>
+              <Card padding="none" className="px-7 py-4">
+                <Toggle
+                  label="Check for updates daily"
+                  description={
+                    daily
+                      ? "Once on each day Dossier is used, the server asks GitHub for the latest release, and the sidebar says when a newer one is out."
+                      : "Off. Dossier only checks when you press Check for updates."
+                  }
+                  checked={daily}
+                  onCheckedChange={switchDaily}
+                />
+              </Card>
+              <div className="flex flex-wrap items-center gap-3.5">
+                <Button variant="secondary" aria-disabled={check.status === "checking" || undefined} onClick={() => check.status !== "checking" && void run()}>
+                  {check.status === "checking" ? "Checking…" : "Check for updates"}
+                </Button>
+                <p role="status" className="text-control text-muted">
+                  {check.status === "latest" && "You're on the latest version."}
+                  {check.status === "unknown" && "Couldn't check for updates right now."}
+                  {check.status === "newer" && (
+                    <>
+                      Version {check.version} is available.{" "}
+                      <a href={check.url} target="_blank" rel="noopener noreferrer" className={LINK}>
+                        See what&apos;s new{" "}
+                        <span className="sr-only">(opens in a new tab)</span>
+                      </a>
+                      {" · "}
+                      <a href={updates.upgradeGuideUrl ?? UPGRADE_GUIDE_URL} target="_blank" rel="noopener noreferrer" className={LINK}>
+                        How to update{" "}
+                        <span className="sr-only">(opens in a new tab)</span>
+                      </a>
+                    </>
+                  )}
+                </p>
+              </div>
+              <p className="text-meta text-muted">Checking asks GitHub for the latest release and sends nothing about you or this install, daily or when you press it.</p>
+            </>
+          )}
           <p className="text-meta text-muted">
             The usage ping only goes once you agree. It tells the Dossier project&apos;s maintainer, on the project&apos;s own server, how many installs are in use and how often. The ID is random and says nothing about you, and what&apos;s kept is deleted after a year. To have the rows already kept for this install removed sooner, note its ID, switch the ping off, and send the ID to{" "}
             <a href="mailto:dossier.app@pm.me" className={LINK}>

@@ -55,6 +55,8 @@ services:
       TZ: ${TZ:-America/Caracas}
       DOSSIER_PUBLIC_URL: ${DOSSIER_PUBLIC_URL:-}
       DOSSIER_TELEMETRY: ${DOSSIER_TELEMETRY:-off}
+      DOSSIER_RELEASES_REPO: ${DOSSIER_RELEASES_REPO:-akrista/dossier}
+      DOSSIER_ANNOUNCEMENTS: ${DOSSIER_ANNOUNCEMENTS:-off}
     volumes:
       - ${DATA_DIR:-./data}:/data
     deploy:

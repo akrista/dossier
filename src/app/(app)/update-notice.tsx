@@ -31,11 +31,13 @@ export function UpdateNotice({
   release,
   currentVersion,
   desktop = false,
+  upgradeGuideUrl = UPGRADE_GUIDE_URL,
 }: {
   release: Release;
   currentVersion: string;
   /** Running in the desktop app, on this computer: updating is a new download. */
   desktop?: boolean;
+  upgradeGuideUrl?: string;
 }) {
   const [hidden, setHidden] = useState(false);
   const notice = useRef<HTMLElement>(null);
@@ -105,7 +107,7 @@ export function UpdateNotice({
               What&apos;s new{" "}
               <span className="sr-only">(opens in a new tab)</span>
             </a>
-            <a href={UPGRADE_GUIDE_URL} target="_blank" rel="noopener noreferrer" className={LINK}>
+            <a href={upgradeGuideUrl} target="_blank" rel="noopener noreferrer" className={LINK}>
               How to update{" "}
               <span className="sr-only">(opens in a new tab)</span>
             </a>

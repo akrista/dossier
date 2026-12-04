@@ -27,7 +27,7 @@ describe("DiscordLink, RepositoryLink and CoffeeLink", () => {
   it("open the Discord invite, the repository and the Buy Me a Coffee page in a new tab", () => {
     const { discord, repository, coffee } = renderLinks();
     expect(discord).toHaveAttribute("href", "https://discord.gg/4pfxADVSf9");
-    expect(repository).toHaveAttribute("href", "https://github.com/AienTech/dossier");
+    expect(repository).toHaveAttribute("href", "https://github.com/akrista/dossier");
     expect(coffee).toHaveAttribute("href", "https://buymeacoffee.com/aientech");
     for (const link of [discord, repository, coffee]) {
       expect(link).toHaveAttribute("target", "_blank");

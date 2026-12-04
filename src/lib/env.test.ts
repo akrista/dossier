@@ -36,7 +36,20 @@ describe("parseEnv", () => {
       DOSSIER_DATA_DIR: "/data",
       DOSSIER_BACKUP_RETENTION_DAYS: 14,
       DOSSIER_TELEMETRY: undefined,
+      DOSSIER_RELEASES_REPO: undefined,
+      DOSSIER_ANNOUNCEMENTS: undefined,
     });
+  });
+
+  it("reads DOSSIER_RELEASES_REPO and DOSSIER_ANNOUNCEMENTS", () => {
+    expect(parseEnv({ ...valid, DOSSIER_RELEASES_REPO: "akrista/dossier" }).DOSSIER_RELEASES_REPO).toBe("akrista/dossier");
+    expect(parseEnv({ ...valid, DOSSIER_RELEASES_REPO: " OFF " }).DOSSIER_RELEASES_REPO).toBe("off");
+    expect(problems({ ...valid, DOSSIER_RELEASES_REPO: "https://github.com/akrista/dossier" })).toEqual([
+      'DOSSIER_RELEASES_REPO must be owner/repo or off (got "https://github.com/akrista/dossier").',
+    ]);
+    expect(parseEnv({ ...valid, DOSSIER_ANNOUNCEMENTS: "OFF" }).DOSSIER_ANNOUNCEMENTS).toBe("off");
+    expect(parseEnv({ ...valid, DOSSIER_ANNOUNCEMENTS: "on" }).DOSSIER_ANNOUNCEMENTS).toBe("on");
+    expect(problems({ ...valid, DOSSIER_ANNOUNCEMENTS: "no" })).toEqual(['DOSSIER_ANNOUNCEMENTS must be on or off (got "no").']);
   });
 
   it("reads whether the usage ping is on", () => {

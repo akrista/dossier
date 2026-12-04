@@ -14,7 +14,11 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
-const config = vi.hoisted(() => ({ DOSSIER_API_URL: undefined as string | undefined }));
+const config = vi.hoisted(() => ({
+  DOSSIER_API_URL: undefined as string | undefined,
+  DOSSIER_ANNOUNCEMENTS: undefined as "on" | "off" | undefined,
+  DOSSIER_RELEASES_REPO: undefined as string | undefined,
+}));
 vi.mock("@/lib/env", () => ({ env: config }));
 const log = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/log", () => ({ logServerError: log }));
@@ -51,6 +55,8 @@ const stored = async () => (await loadSettings()).announcementFeed;
 
 beforeEach(async () => {
   config.DOSSIER_API_URL = undefined;
+  config.DOSSIER_ANNOUNCEMENTS = undefined;
+  config.DOSSIER_RELEASES_REPO = undefined;
   log.mockClear();
   await resetDatabase(prisma());
 });
@@ -89,12 +95,14 @@ describe("checkDue", () => {
 });
 
 describe("checkRuns", () => {
-  it("runs in production, and elsewhere only when pointed at a backend", () => {
+  it("stays off on forks unless DOSSIER_API_URL or DOSSIER_ANNOUNCEMENTS=on is set", () => {
     expect(checkRuns()).toBe(false);
     config.DOSSIER_API_URL = "http://api.localhost:3000/v1";
     expect(checkRuns()).toBe(true);
     config.DOSSIER_API_URL = undefined;
     vi.stubEnv("NODE_ENV", "production");
+    expect(checkRuns()).toBe(false);
+    config.DOSSIER_ANNOUNCEMENTS = "on";
     expect(checkRuns()).toBe(true);
   });
 });

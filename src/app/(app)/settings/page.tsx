@@ -21,6 +21,7 @@ import { env } from "@/lib/env";
 import { redirectUri } from "@/lib/google/oauth";
 import { googleClientView, googleView, requestOrigin, whenRan } from "@/lib/settings-views";
 import { lastKnownTimeZone, userTimeZone } from "@/lib/time-zone";
+import { upgradeGuideUrlFor } from "@/lib/releases";
 import { appVersion } from "@/lib/version";
 import { prisma } from "@/lib/prisma";
 import { loadProfileName } from "@/lib/profile-data";
@@ -196,7 +197,12 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         <AboutSection
           facts={await aboutFacts(session)}
           usagePing={await usagePingView()}
-          updates={{ daily: settings.updateCheck, available: availableUpdate(settings) }}
+          updates={{
+            daily: settings.updateCheck,
+            available: isAdmin ? availableUpdate(settings) : null,
+            disabled: env.DOSSIER_RELEASES_REPO === "off",
+            upgradeGuideUrl: upgradeGuideUrlFor(env.DOSSIER_RELEASES_REPO),
+          }}
           isAdmin={isAdmin}
         />
       )}

@@ -89,6 +89,26 @@ const schema = z.object({
       .toLowerCase()
       .pipe(z.enum(["on", "off"], { error: (issue) => `DOSSIER_TELEMETRY must be on or off (got "${String(issue.input)}").` })),
   ),
+  // GitHub repository ("owner/repo") for release update checks and repository links,
+  // or "off" to disable update checks completely. Defaults to RELEASES_REPOSITORY ("akrista/dossier").
+  DOSSIER_RELEASES_REPO: optional(
+    z
+      .string()
+      .trim()
+      .refine((value) => value.toLowerCase() === "off" || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value), {
+        error: (issue) => `DOSSIER_RELEASES_REPO must be owner/repo or off (got "${String(issue.input)}").`,
+      })
+      .transform((value) => (value.toLowerCase() === "off" ? "off" : value)),
+  ),
+  // Upstream announcement feed polling: unset defaults to off unless DOSSIER_API_URL is set
+  // or DOSSIER_RELEASES_REPO points to AienTech/dossier; on or off overrides explicitly.
+  DOSSIER_ANNOUNCEMENTS: optional(
+    z
+      .string()
+      .trim()
+      .toLowerCase()
+      .pipe(z.enum(["on", "off"], { error: (issue) => `DOSSIER_ANNOUNCEMENTS must be on or off (got "${String(issue.input)}").` })),
+  ),
   DOSSIER_AI_PROVIDER: optional(
     z.enum(AI_PROVIDERS, {
       error: (issue) =>

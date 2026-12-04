@@ -5,7 +5,7 @@ import { logServerError } from "@/lib/log";
 import { loadSettings, saveSettings } from "@/lib/settings-data";
 import type { SettingsData } from "@/lib/settings";
 import { appVersion } from "@/lib/version";
-import { isNewer, RELEASES_REPOSITORY, type Release } from "@/lib/releases";
+import { isNewer, normalizeVersion, resolveReleasesRepository, type Release } from "@/lib/releases";
 
 // The update check (E10-9, SET-12, PRD §11): "Check for updates" in
 // Settings → About, and once on each day Dossier is used while "Check for
@@ -18,24 +18,28 @@ export type UpdateCheck =
   | { status: "newer"; version: string; url: string }
   | { status: "unknown" };
 
-/** A release page is only ever linked on GitHub. */
-const isReleasePage = (url: string) => url.startsWith(`https://github.com/${RELEASES_REPOSITORY}/`);
+const activeRepository = () => resolveReleasesRepository(env.DOSSIER_RELEASES_REPO);
+
+/** A release page is only ever linked on the configured GitHub repository. */
+const isReleasePage = (url: string, repository = activeRepository()) => Boolean(repository && url.startsWith(`https://github.com/${repository}/`));
 
 /**
  * Asks GitHub for the latest release; null when it can't tell (offline,
- * slow, or an answer that doesn't look like a release).
+ * slow, disabled via DOSSIER_RELEASES_REPO=off, or an answer that doesn't look like a release).
  */
 export async function latestRelease(fetchImpl: typeof fetch = fetch, base = env.DOSSIER_UPDATES_TEST_BASE_URL): Promise<Release | null> {
+  const repository = activeRepository();
+  if (!repository) return null;
   try {
-    const response = await fetchImpl(`${base ?? "https://api.github.com"}/repos/${RELEASES_REPOSITORY}/releases/latest`, {
+    const response = await fetchImpl(`${base ?? "https://api.github.com"}/repos/${repository}/releases/latest`, {
       headers: { accept: "application/vnd.github+json", "user-agent": "Dossier" },
       signal: AbortSignal.timeout(10_000),
       cache: "no-store",
     });
     if (!response.ok) return null;
     const release = (await response.json()) as { tag_name?: unknown; html_url?: unknown };
-    if (typeof release.tag_name !== "string" || typeof release.html_url !== "string" || !isReleasePage(release.html_url)) return null;
-    return { version: release.tag_name.replace(/^v/i, ""), url: release.html_url };
+    if (typeof release.tag_name !== "string" || typeof release.html_url !== "string" || !isReleasePage(release.html_url, repository)) return null;
+    return { version: normalizeVersion(release.tag_name), url: release.html_url };
   } catch {
     return null;
   }
@@ -72,9 +76,9 @@ export function updateNotice(
   return update && (!settings.updateDismissed || isNewer(update.version, settings.updateDismissed)) ? update : null;
 }
 
-/** Production servers check daily while the setting is on; development servers and tests never do. */
+/** Production servers check daily while the setting is on and a release repository is configured; development servers and tests never do. */
 export function dailyCheckRuns(): boolean {
-  return process.env.NODE_ENV === "production";
+  return process.env.NODE_ENV === "production" && activeRepository() !== null;
 }
 
 /** The calendar day in UTC: "2026-10-18". */

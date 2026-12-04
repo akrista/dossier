@@ -30,8 +30,8 @@ function ExternalSidebarLink({ href, label, icon: Icon }: { href: string; label:
 }
 
 /** The sidebar's link to Dossier's repository, for credits and support. */
-export function RepositoryLink() {
-  return <ExternalSidebarLink href={REPOSITORY_URL} label="Star on GitHub" icon={Star} />;
+export function RepositoryLink({ href = REPOSITORY_URL }: { href?: string } = {}) {
+  return <ExternalSidebarLink href={href} label="Star on GitHub" icon={Star} />;
 }
 
 /** The sidebar's link to the maintainer's Buy Me a Coffee page, for donations. */

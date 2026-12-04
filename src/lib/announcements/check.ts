@@ -2,6 +2,7 @@ import "server-only";
 
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
+import { RELEASES_REPOSITORY } from "@/lib/releases";
 import { loadSettings, saveSettings } from "@/lib/settings-data";
 import type { SettingsData } from "@/lib/settings";
 import { appVersion } from "@/lib/version";
@@ -43,8 +44,20 @@ export function checkDue(feed: AnnouncementFeed | null, now: Date, development =
   return next <= now.getTime() || next > now.getTime() + MAX_WAIT_SECONDS * 1000;
 }
 
-/** Production servers ask; development servers only when pointed at a backend, and tests never do. */
+/** Whether upstream announcement notices are enabled for this install. */
+export function announcementsEnabled(
+  mode = env.DOSSIER_ANNOUNCEMENTS,
+  repo = env.DOSSIER_RELEASES_REPO ?? RELEASES_REPOSITORY,
+  apiUrl = env.DOSSIER_API_URL,
+): boolean {
+  if (mode === "off") return false;
+  if (mode === "on" || apiUrl !== undefined) return true;
+  return repo.toLowerCase() === "aientech/dossier";
+}
+
+/** Production servers ask when announcements are enabled; development servers only when pointed at a backend, and tests never do. */
 export function checkRuns(): boolean {
+  if (!announcementsEnabled()) return false;
   return process.env.NODE_ENV === "production" || env.DOSSIER_API_URL !== undefined;
 }
 

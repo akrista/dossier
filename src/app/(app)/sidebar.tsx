@@ -37,6 +37,8 @@ export function Sidebar({
   applications,
   profiles,
   isAdmin = false,
+  repositoryUrl,
+  upgradeGuideUrl,
 }: {
   userName: string;
   update: Release | null;
@@ -57,6 +59,8 @@ export function Sidebar({
   profiles?: ProfilesNav;
   /** Whether the signed-in user has role = ADMIN. */
   isAdmin?: boolean;
+  repositoryUrl?: string;
+  upgradeGuideUrl?: string;
 }) {
   return (
     <SidebarFrame
@@ -90,14 +94,14 @@ export function Sidebar({
 
       {update && (
         <div className="px-2 pb-2 group-data-collapsed/sidebar:px-1">
-          <UpdateNotice release={update} currentVersion={currentVersion} desktop={desktop} />
+          <UpdateNotice release={update} currentVersion={currentVersion} desktop={desktop} upgradeGuideUrl={upgradeGuideUrl} />
         </div>
       )}
 
       <div className="flex flex-col gap-0.5 border-t border-line p-2 group-data-collapsed/sidebar:px-1">
         <ThemeToggle serverScheme={colorScheme} />
         <DiscordLink />
-        <RepositoryLink />
+        <RepositoryLink href={repositoryUrl} />
         <CoffeeLink />
       </div>
 

@@ -130,8 +130,9 @@ export async function loadSettingsStatus(now = new Date()): Promise<SettingsStat
     listBackups(),
     prisma.application.count({ where: { awaitingReview: false } }),
   ]);
-  const update = availableUpdate(settings);
-  const roleLabel = (session?.role ?? UserRole.ADMIN) === UserRole.ADMIN ? "Administrator" : "User";
+  const isAdmin = (session?.role ?? UserRole.ADMIN) === UserRole.ADMIN;
+  const update = isAdmin ? availableUpdate(settings) : null;
+  const roleLabel = isAdmin ? "Administrator" : "User";
   const accountLabel = session?.userEmail ? `${session.userEmail} · ${roleLabel}` : roleLabel;
   const accountMeta = session?.allowGlobalKeys === false ? "Personal keys required (BYOK)" : "Password and key policy";
   return settingsStatus({
