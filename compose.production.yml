@@ -26,7 +26,7 @@ services:
       retries: 10
 
   app:
-    image: ${DOSSIER_IMAGE:-ghcr.io/aientech/dossier:latest}
+    image: ${DOSSIER_IMAGE:-ghcr.io/akrista/dossier:latest}
     restart: unless-stopped
     depends_on:
       db:
