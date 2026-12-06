@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -144,6 +144,10 @@ describe("nightly backups (E10-7)", () => {
     const bobFiles = await readdir(path.join(dataDir.path, "backups", "bob"));
     expect(aliceFiles).toEqual(["dossier-backup-nightly-2026-09-28-030000.json"]);
     expect(bobFiles).toEqual(["dossier-backup-nightly-2026-09-28-030000.json"]);
+
+    expect((await stat(path.join(dataDir.path, "backups"))).mode & 0o777).toBe(0o700);
+    expect((await stat(path.join(dataDir.path, "backups", "alice"))).mode & 0o777).toBe(0o700);
+    expect((await stat(path.join(dataDir.path, "backups", "alice", aliceFiles[0]))).mode & 0o777).toBe(0o600);
 
     const aliceExport = parseExport(await readFile(path.join(dataDir.path, "backups", "alice", aliceFiles[0]), "utf8"));
     const bobExport = parseExport(await readFile(path.join(dataDir.path, "backups", "bob", bobFiles[0]), "utf8"));

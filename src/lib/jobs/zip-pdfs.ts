@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { zipSync, type Zippable } from "fflate";
@@ -136,9 +136,15 @@ export const zipPdfsJob = defineJob({
       // PDFs are compressed already: store them as they are.
       files[`${folder}/${fileName}`] = [pdf, { level: 0 }];
     }
-    await mkdir(downloadsDir(), { recursive: true });
+    const rootDir = path.join(env.DOSSIER_DATA_DIR, "downloads");
+    const targetDir = downloadsDir();
+    await mkdir(targetDir, { recursive: true, mode: 0o700 });
+    await chmod(rootDir, 0o700);
+    if (targetDir !== rootDir) await chmod(targetDir, 0o700);
     const file = `${randomUUID()}.zip`;
-    await writeFile(path.join(downloadsDir(), file), zipSync(files));
+    const filePath = path.join(targetDir, file);
+    await writeFile(filePath, zipSync(files), { mode: 0o600 });
+    await chmod(filePath, 0o600);
     return { file, fileName: zipFileName(now), documents: documents.length };
   },
 });
