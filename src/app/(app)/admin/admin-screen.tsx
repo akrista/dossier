@@ -50,12 +50,9 @@ import type {
   AdminUserSummary,
 } from "./data";
 
-export type AdminTab = "users" | "keys" | "instance" | "ops";
+import type { AdminTab } from "./tabs";
 
-export function adminTabFromParam(raw: string | null | undefined): AdminTab {
-  if (raw === "keys" || raw === "instance" || raw === "ops") return raw;
-  return "users";
-}
+export type { AdminTab };
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
 

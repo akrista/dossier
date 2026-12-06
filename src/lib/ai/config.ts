@@ -334,13 +334,28 @@ export async function loadAiConfig(): Promise<AiConfig> {
 }
 
 /**
+ * The AI configuration shown and tested in `Settings → AI provider`: when the
+ * user has saved their own personal key (or a local server), inspect and test
+ * that personal candidate even if `keyPreference` is `GLOBAL_FIRST`; otherwise
+ * fall back to the inherited primary configuration.
+ */
+export async function loadAiSettingsConfig(): Promise<AiConfig> {
+  const saved = await loadSettings();
+  const chain = await loadAiConfigChain();
+  if (saved.apiKeyEnc || saved.provider === AiProvider.LOCAL || saved.provider === AiProvider.LMSTUDIO) {
+    return chain.find((candidate) => candidate.keySource === KeySource.USER) ?? chain[0];
+  }
+  return chain[0];
+}
+
+/**
  * The AI settings as the settings screen shows them: what's in effect,
  * whether it comes from Settings or DOSSIER_AI_*, and never the key.
  */
 export async function loadAiSettingsView(): Promise<AiSettingsView> {
   const ctx = getUserContext();
   const saved = await loadSettings();
-  const config = await loadAiConfig();
+  const config = await loadAiSettingsConfig();
   const model = config.model ?? "";
   const test = saved.aiTest;
   return {

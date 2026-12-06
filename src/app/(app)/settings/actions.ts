@@ -12,7 +12,7 @@ import { passwordMatches, startSession } from "@/lib/auth/session";
 import { getUserContext, runUnscoped } from "@/lib/auth/user-context";
 import { AiError, createProvider } from "@/lib/ai";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
-import { isNonAdminAiCaller, keyEnding, keyStateOf, loadAiConfig, loadAiSettingsView, resolveAiConfig, sameServer, verifyNonAdminAiTarget } from "@/lib/ai/config";
+import { isNonAdminAiCaller, keyEnding, keyStateOf, loadAiSettingsConfig, loadAiSettingsView, resolveAiConfig, sameServer, verifyNonAdminAiTarget } from "@/lib/ai/config";
 import { AI_TIMEOUT_LIMITS, OPENROUTER_DATA_COLLECTION, type KeyState } from "@/lib/ai/provider-options";
 import { DOCUMENT_LANGUAGES } from "@/lib/document-language";
 import { deleteAllBackups } from "@/lib/backups";
@@ -137,7 +137,7 @@ export const saveOpenRouterDataCollection = action(
 /** The models the saved server offers, for the model select. */
 export const listAiModels = action(z.object({}), async () => {
   try {
-    const config = await loadAiConfig();
+    const config = await loadAiSettingsConfig();
     if (isNonAdminAiCaller() && !config.fromGlobal) {
       const problem = await verifyNonAdminAiTarget(config.provider, config.baseUrl);
       if (problem) throw AiError.config(problem);
@@ -163,7 +163,7 @@ export const testAiConnection = action(z.object({}), async () => {
   const { provider: chosen, baseUrl, model: chosenModel } = await loadAiSettingsView();
   const tested = { at: new Date().toISOString(), provider: chosen, baseUrl, model: chosenModel };
   try {
-    const config = await loadAiConfig();
+    const config = await loadAiSettingsConfig();
     if (isNonAdminAiCaller() && !config.fromGlobal) {
       const problem = await verifyNonAdminAiTarget(config.provider, config.baseUrl);
       if (problem) throw AiError.config(problem);

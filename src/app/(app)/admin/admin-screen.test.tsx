@@ -467,4 +467,13 @@ describe("AdminScreen", () => {
       "/api/admin/backups/admin-1/dossier-backup-manual-2026-12-06-120000.json",
     );
   });
+
+  it("parses adminTabFromParam from a non-client module safe for RSC callers", async () => {
+    const { adminTabFromParam } = await import("./tabs");
+    expect(adminTabFromParam(undefined)).toBe("users");
+    expect(adminTabFromParam("invalid")).toBe("users");
+    expect(adminTabFromParam("keys")).toBe("keys");
+    expect(adminTabFromParam("instance")).toBe("instance");
+    expect(adminTabFromParam("ops")).toBe("ops");
+  });
 });
