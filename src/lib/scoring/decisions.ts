@@ -191,7 +191,7 @@ export async function scoreWithDecisions(
   const state = scoringState({ ...posting, description: posting.description.trim().slice(0, MAX_POSTING_CHARACTERS) }, profile);
   const questions = engineQuestions(lines);
   const result = await askDecisions({ state, questions }, options);
-  onUsage?.({ task: "score-posting-decisions", provider: "OPENAI_DECISIONS", model: result.model, input: result.usage.input, output: result.usage.output });
+  await onUsage?.({ task: "score-posting-decisions", provider: "OPENAI_DECISIONS", model: result.model, input: result.usage.input, output: result.usage.output });
   // Which lines, never their text: the posting stays out of the log.
   if (result.refusedLines.size > 0) console.warn(`[scoring] OpenAI Decisions refused lines ${[...result.refusedLines].join(", ")} of the posting; they're left out of the score.`);
   const answers = answersFromTyped(result.answers, lines, (detail) => decisionsError("invalid-output", detail), result.refusedLines);

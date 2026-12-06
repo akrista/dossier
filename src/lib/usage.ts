@@ -43,7 +43,7 @@ export type UsageEntry = TokenCount & {
 };
 
 /** Keeps each answered request's tokens; never fails the request. */
-export type UsageSink = (entry: UsageEntry) => void;
+export type UsageSink = (entry: UsageEntry) => void | Promise<void>;
 
 /** What AiUsage holds for one task in a period. */
 export type UsageGroup = {

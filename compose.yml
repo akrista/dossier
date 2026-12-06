@@ -41,10 +41,7 @@ networks:
 services:
   dossier:
     <<: *base
-    image: ${DOSSIER_IMAGE:-dossier:akrista}
-    build:
-      context: .
-      target: production
+    image: ${DOSSIER_IMAGE:-ghcr.io/akrista/dossier:latest}
     container_name: dossier
     env_file: .env
     environment:

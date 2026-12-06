@@ -118,7 +118,11 @@ export abstract class BaseProvider implements AIProvider {
     const model = this.requireModel();
     const schema = "schema" in request ? request.schema : undefined;
     const schemaName = ("schemaName" in request && request.schemaName) || "result";
-    const used = (tokens: TokenCount) => this.onUsage?.({ task: request.task, provider: this.kind, model, ...tokens });
+    const pendingUsage: Promise<unknown>[] = [];
+    const used = (tokens: TokenCount) => {
+      const maybePromise = this.onUsage?.({ task: request.task, provider: this.kind, model, ...tokens });
+      if (maybePromise) pendingUsage.push(Promise.resolve(maybePromise));
+    };
     const call = (messages: ChatMessage[]) =>
       this.guard(model, request.signal, (signal) =>
         this.chat({
@@ -134,30 +138,34 @@ export abstract class BaseProvider implements AIProvider {
         }),
       );
 
-    const answer = await call(request.messages);
-    // A NUL character in an answer can't be saved (public issue 127), wherever the answer goes.
-    if (!schema) return withoutNul(answer.text);
-    // Half a JSON answer can't be valid, and asking again only gets cut off again.
-    if (answer.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
+    try {
+      const answer = await call(request.messages);
+      // A NUL character in an answer can't be saved (public issue 127), wherever the answer goes.
+      if (!schema) return withoutNul(answer.text);
+      // Half a JSON answer can't be valid, and asking again only gets cut off again.
+      if (answer.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
 
-    // E6-4: an answer that doesn't fit gets one more try, told what was wrong
-    // and shown the schema, which a server that ignores it never passed on (#276).
-    const first = validateJson(answer.text, schema);
-    if (first.ok) return first.data;
-    const retry = await call([
-      ...request.messages,
-      { role: "assistant", content: answer.text },
-      {
-        role: "user",
-        content: `That answer didn't match the required JSON format:\n${first.problem}\nReply again with only the corrected JSON, nothing else, matching this JSON schema:\n${JSON.stringify(toJSONSchema(schema))}`,
-      },
-    ]);
-    if (retry.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
-    const second = validateJson(retry.text, schema);
-    if (second.ok) return second.data;
-    // What didn't fit, for the server log: the schema's paths, never the answer (#276).
-    logServerWarning("AI", `${model}'s answer didn't match the ${schemaName} schema twice: ${second.where}`);
-    throw AiError.of("invalid-output", second.problem.split("\n", 1)[0]);
+      // E6-4: an answer that doesn't fit gets one more try, told what was wrong
+      // and shown the schema, which a server that ignores it never passed on (#276).
+      const first = validateJson(answer.text, schema);
+      if (first.ok) return first.data;
+      const retry = await call([
+        ...request.messages,
+        { role: "assistant", content: answer.text },
+        {
+          role: "user",
+          content: `That answer didn't match the required JSON format:\n${first.problem}\nReply again with only the corrected JSON, nothing else, matching this JSON schema:\n${JSON.stringify(toJSONSchema(schema))}`,
+        },
+      ]);
+      if (retry.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
+      const second = validateJson(retry.text, schema);
+      if (second.ok) return second.data;
+      // What didn't fit, for the server log: the schema's paths, never the answer (#276).
+      logServerWarning("AI", `${model}'s answer didn't match the ${schemaName} schema twice: ${second.where}`);
+      throw AiError.of("invalid-output", second.problem.split("\n", 1)[0]);
+    } finally {
+      if (pendingUsage.length > 0) await Promise.allSettled(pendingUsage);
+    }
   }
 
   listModels(signal?: AbortSignal): Promise<string[]> {
