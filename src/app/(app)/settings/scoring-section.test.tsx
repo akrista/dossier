@@ -4,10 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ScoringView } from "@/lib/scoring/scorers";
 
-import { saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "./actions";
+import { saveOpenRouterScoringDataCollection, saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "./actions";
 import { ScoringSection } from "./scoring-section";
 
-vi.mock("./actions", () => ({ saveScorer: vi.fn(), saveScoringKey: vi.fn(), testScoringModel: vi.fn(), saveOpenRouterScoringModel: vi.fn() }));
+vi.mock("./actions", () => ({
+  saveScorer: vi.fn(),
+  saveScoringKey: vi.fn(),
+  testScoringModel: vi.fn(),
+  saveOpenRouterScoringModel: vi.fn(),
+  saveOpenRouterScoringDataCollection: vi.fn(),
+}));
 vi.mock("@/components/toast", () => ({ toast: vi.fn(), toastResult: (result: unknown) => result }));
 
 const ai: ScoringView = { scorer: "AI", keys: { JEV: "none" }, openrouterModel: "openai/gpt-6-luna" };
@@ -95,5 +101,15 @@ describe("ScoringSection (#274)", () => {
     await user.type(screen.getByLabelText("Model"), "mistralai/mistral-small-2603");
     await user.tab();
     expect(saveOpenRouterScoringModel).toHaveBeenCalledWith({ model: "mistralai/mistral-small-2603" });
+
+    const toggle = screen.getByRole("switch", { name: "Allow provider data collection" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    vi.mocked(saveOpenRouterScoringDataCollection).mockResolvedValueOnce({
+      ok: true,
+      data: { scorer: "OPENROUTER", keys: { OPENROUTER: "set" }, openrouterModel: "mistralai/mistral-small-2603", openrouterDataCollection: "allow" },
+    });
+    await user.click(toggle);
+    expect(saveOpenRouterScoringDataCollection).toHaveBeenCalledWith({ dataCollection: "allow" });
+    expect(screen.getByRole("note")).toHaveTextContent("Data collection is allowed, so providers (including :free models) may log or train on prompts.");
   });
 });

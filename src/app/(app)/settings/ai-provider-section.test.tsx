@@ -5,13 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@/components/toast";
 import type { AiSettingsView } from "@/lib/ai/provider-options";
 
-import { listAiModels, saveAiProvider, saveAiTimeout, saveApiKey, testAiConnection } from "./actions";
+import { listAiModels, saveAiProvider, saveAiTimeout, saveApiKey, saveOpenRouterDataCollection, testAiConnection } from "./actions";
 import { AiProviderSection } from "./ai-provider-section";
 
 vi.mock("./actions", () => ({
   saveAiProvider: vi.fn(),
   saveApiKey: vi.fn(),
   saveAiTimeout: vi.fn(),
+  saveOpenRouterDataCollection: vi.fn(),
   listAiModels: vi.fn(),
   testAiConnection: vi.fn(),
 }));
@@ -23,6 +24,7 @@ beforeEach(() => {
   vi.mocked(saveAiProvider).mockReset().mockResolvedValue({ ok: true, data: { keyState: "none", keyEnding: null } });
   vi.mocked(saveApiKey).mockReset().mockResolvedValue({ ok: true, data: { keyState: "set", keyEnding: "3f9a" } });
   vi.mocked(saveAiTimeout).mockReset().mockImplementation(async ({ seconds }) => ({ ok: true, data: { seconds } }));
+  vi.mocked(saveOpenRouterDataCollection).mockReset().mockImplementation(async ({ dataCollection }) => ({ ok: true, data: { dataCollection } }));
   vi.mocked(listAiModels).mockReset().mockResolvedValue({ ok: true, data: { models: ["llama3.1:8b", "qwen2.5:3b"], problem: null } });
   vi.mocked(testAiConnection).mockReset().mockResolvedValue({ ok: true, data: { connected: true, model: "qwen2.5:3b", seconds: 1.4, at: "2026-11-17T10:00:00.000Z" } });
 });
@@ -143,8 +145,13 @@ describe("AiProviderSection", () => {
   it("says when a new address took the saved key (public PR 107)", async () => {
     vi.mocked(saveAiProvider).mockResolvedValue({ ok: true, data: { keyState: "none", keyEnding: null, keyRemoved: true } });
     render(<AiProviderSection initial={{ ...local, provider: "OPENAI", baseUrl: "https://openrouter.ai/api/v1", model: "", keyState: "set" }} />);
+    const dataToggle = screen.getByRole("switch", { name: "Allow provider data collection" });
+    expect(dataToggle).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(dataToggle);
+    expect(saveOpenRouterDataCollection).toHaveBeenCalledWith({ dataCollection: "allow" });
     await userEvent.clear(screen.getByLabelText("Server address"));
     await userEvent.type(screen.getByLabelText("Server address"), "https://api.deepseek.com");
+    expect(screen.queryByRole("switch", { name: "Allow provider data collection" })).not.toBeInTheDocument();
     await userEvent.tab();
     await waitFor(() => expect(toast).toHaveBeenCalledWith("The saved key was for another server, so it's removed. Enter the key for this one."));
     expect(screen.getByLabelText("API key")).toHaveAttribute("placeholder", "Stored encrypted on your server");

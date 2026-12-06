@@ -11,7 +11,13 @@ const nothingSaved = { scorer: null, typesafeKeyEnc: null };
 
 describe("resolveScoringConfig (#274, E25-2)", () => {
   it("scores with the AI model until something chooses another, with each key's state", () => {
-    expect(resolveScoringConfig(nothingSaved, {})).toEqual({ scorer: "AI", saved: false, keys: { JEV: { key: null, keyState: "none" }, DECISIONS: { key: null, keyState: "none" }, OPENROUTER: { key: null, keyState: "none" } }, openrouterModel: "openai/gpt-6-luna" });
+    expect(resolveScoringConfig(nothingSaved, {})).toEqual({
+      scorer: "AI",
+      saved: false,
+      keys: { JEV: { key: null, keyState: "none" }, DECISIONS: { key: null, keyState: "none" }, OPENROUTER: { key: null, keyState: "none" } },
+      openrouterModel: "openai/gpt-6-luna",
+      openrouterDataCollection: "deny",
+    });
     expect(resolveScoringConfig(nothingSaved, { DOSSIER_SCORER: "jev", DOSSIER_TYPESAFE_KEY: "ts_env" })).toMatchObject({ scorer: "JEV", saved: false, keys: { JEV: { key: "ts_env", keyState: "env" } } });
   });
 
@@ -34,7 +40,10 @@ describe("the keys of OpenAI Decisions and OpenRouter, and OpenRouter's model (E
       keys: { DECISIONS: { key: "sk-decisions", keyState: "set" }, OPENROUTER: { key: null, keyState: "unreadable" } },
       openrouterModel: "mistralai/mistral-small-2603",
     });
-    expect(resolveScoringConfig({ ...saved, openrouterScoringKeyEnc: encryptSecret(OPENROUTER_SCORING_KEY, "sk-or") }, {}).keys.OPENROUTER).toEqual({ key: "sk-or", keyState: "set" });
+    expect(resolveScoringConfig({ ...saved, openrouterScoringKeyEnc: encryptSecret(OPENROUTER_SCORING_KEY, "sk-or"), openrouterScoringDataCollection: "allow" }, {})).toMatchObject({
+      keys: { OPENROUTER: { key: "sk-or", keyState: "set" } },
+      openrouterDataCollection: "allow",
+    });
   });
 });
 
@@ -47,7 +56,12 @@ describe("scorerKey and scoringView", () => {
   });
 
   it("never shows a key", () => {
-    expect(scoringView({ scorer: "JEV", saved: true, keys: { JEV: { key: "ts_secret", keyState: "set" } }, openrouterModel: "openai/gpt-6-luna" })).toEqual({ scorer: "JEV", keys: { JEV: "set" }, openrouterModel: "openai/gpt-6-luna" });
+    expect(scoringView({ scorer: "JEV", saved: true, keys: { JEV: { key: "ts_secret", keyState: "set" } }, openrouterModel: "openai/gpt-6-luna" })).toEqual({
+      scorer: "JEV",
+      keys: { JEV: "set" },
+      openrouterModel: "openai/gpt-6-luna",
+      openrouterDataCollection: "deny",
+    });
   });
 
   it("maps inherited global scoring keys to 'env' for users while keeping personal keys 'set'", () => {

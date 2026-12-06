@@ -10,10 +10,11 @@ import { toastResult } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { OPENROUTER_SCORING_MODEL, SCORER_INFO, SCORERS, type Scorer, type ScoringView } from "@/lib/scoring/scorers";
+import { Toggle } from "@/components/ui/toggle";
+import { OPENROUTER_SCORING_MODEL, openRouterScoringPrivacy, SCORER_INFO, SCORERS, type Scorer, type ScoringView } from "@/lib/scoring/scorers";
 import { cn } from "@/lib/cn";
 
-import { saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "./actions";
+import { saveOpenRouterScoringDataCollection, saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "./actions";
 import { SettingsSectionIntro } from "./settings-screen";
 
 type Connection =
@@ -98,23 +99,43 @@ export function ScoringSection({ initial }: { initial: ScoringView }) {
 
       <ChosenModel
         scorer={view.scorer}
+        privacy={view.scorer === "OPENROUTER" ? openRouterScoringPrivacy(view.openrouterDataCollection) : SCORER_INFO[view.scorer].privacy}
         keyState={view.keys[view.scorer] ?? null}
         connection={connection}
         onSaveKey={saveKey}
         onTest={() => void test()}
         model={
           view.scorer === "OPENROUTER" ? (
-            <Input
-              label="Model"
-              hint={`An OpenRouter model that answers in JSON, by its id. Empty for ${OPENROUTER_SCORING_MODEL}.`}
-              defaultValue={view.openrouterModel === OPENROUTER_SCORING_MODEL ? "" : view.openrouterModel}
-              placeholder={OPENROUTER_SCORING_MODEL}
-              onBlur={(event) => {
-                if (event.target.value.trim() === (view.openrouterModel === OPENROUTER_SCORING_MODEL ? "" : view.openrouterModel)) return;
-                setConnection({ status: "untested" });
-                void track(saveOpenRouterScoringModel({ model: event.target.value })).then((result) => apply(toastResult(result)));
-              }}
-            />
+            <>
+              <Input
+                label="Model"
+                hint={`An OpenRouter model that answers in JSON, by its id. Empty for ${OPENROUTER_SCORING_MODEL}.`}
+                defaultValue={view.openrouterModel === OPENROUTER_SCORING_MODEL ? "" : view.openrouterModel}
+                placeholder={OPENROUTER_SCORING_MODEL}
+                onBlur={(event) => {
+                  if (event.target.value.trim() === (view.openrouterModel === OPENROUTER_SCORING_MODEL ? "" : view.openrouterModel)) return;
+                  setConnection({ status: "untested" });
+                  void track(saveOpenRouterScoringModel({ model: event.target.value })).then((result) => apply(toastResult(result)));
+                }}
+              />
+              <Toggle
+                className="border-t border-line pt-4"
+                label="Allow provider data collection"
+                description="Let OpenRouter route to providers that may log or train on prompts. Required for :free models."
+                checked={view.openrouterDataCollection === "allow"}
+                onCheckedChange={(allowed) => {
+                  const previous = view.openrouterDataCollection;
+                  const dataCollection = allowed ? "allow" : "deny";
+                  setView((current) => ({ ...current, openrouterDataCollection: dataCollection }));
+                  setConnection({ status: "untested" });
+                  void track(saveOpenRouterScoringDataCollection({ dataCollection })).then((result) => {
+                    if (!apply(toastResult(result))) {
+                      setView((current) => ({ ...current, openrouterDataCollection: previous }));
+                    }
+                  });
+                }}
+              />
+            </>
           ) : null
         }
       />
@@ -125,6 +146,7 @@ export function ScoringSection({ initial }: { initial: ScoringView }) {
 /** The chosen scoring model: what it's sent, its key when it needs one, and its connection test. */
 function ChosenModel({
   scorer,
+  privacy,
   keyState,
   connection,
   onSaveKey,
@@ -132,6 +154,7 @@ function ChosenModel({
   model,
 }: {
   scorer: Scorer;
+  privacy: string | null;
   keyState: ScoringView["keys"][Scorer] | null;
   connection: Connection;
   onSaveKey: (change: { action: "set"; value: string } | { action: "clear" }) => Promise<boolean>;
@@ -142,9 +165,9 @@ function ChosenModel({
   const info = SCORER_INFO[scorer];
   return (
     <>
-      {info.privacy && (
+      {privacy && (
         <p role="note" className="rounded-card bg-warning-surface px-4 py-3 text-meta text-warning">
-          {info.privacy}
+          {privacy}
         </p>
       )}
       <Card className="flex flex-col gap-5">

@@ -9,14 +9,15 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { Toggle } from "@/components/ui/toggle";
 import type { AiProvider } from "@/generated/prisma/enums";
-import { AI_TIMEOUT_LIMITS, API_KEY_UNREADABLE, defaultTimeoutSeconds, PROVIDER_OPTIONS, providerOption, type AiSettingsView } from "@/lib/ai/provider-options";
+import { AI_TIMEOUT_LIMITS, API_KEY_UNREADABLE, defaultTimeoutSeconds, isOpenRouterUrl, PROVIDER_OPTIONS, providerOption, type AiSettingsView } from "@/lib/ai/provider-options";
 import { cn } from "@/lib/cn";
 import { useAutosave } from "@/hooks/use-autosave";
 
 import { formatShortDate } from "@/lib/dates";
 
-import { listAiModels, saveAiProvider, saveAiTimeout, saveApiKey, testAiConnection } from "./actions";
+import { listAiModels, saveAiProvider, saveAiTimeout, saveApiKey, saveOpenRouterDataCollection, testAiConnection } from "./actions";
 import { publishAiChoice, whereItRuns } from "./ai-data-flows";
 import { SettingsSectionIntro } from "./settings-screen";
 
@@ -73,6 +74,7 @@ export function AiProviderSection({ initial }: { initial: AiSettingsView }) {
   const [modelList, setModelList] = useState<ModelList>({ loading: true });
   const [timeoutInput, setTimeoutInput] = useState(initial.timeoutSeconds === null ? "" : String(initial.timeoutSeconds));
   const [timeoutProblem, setTimeoutProblem] = useState(false);
+  const [openrouterDataCollection, setOpenrouterDataCollection] = useState(initial.openrouterDataCollection ?? "deny");
   const savedTimeout = useRef(initial.timeoutSeconds);
   const option = providerOption(provider);
   // What an empty Timeout means: the environment's, or the card's own.
@@ -377,6 +379,25 @@ export function AiProviderSection({ initial }: { initial: AiSettingsView }) {
             }
           }}
         />
+
+        {provider === "OPENAI" && isOpenRouterUrl(baseUrl) && (
+          <div className="sm:col-span-2 border-t border-line pt-4">
+            <Toggle
+              label="Allow provider data collection"
+              description="Let OpenRouter route to providers that may log or train on prompts (required for :free models). Leave off to keep resumes and profile data on zero-retention providers."
+              checked={openrouterDataCollection === "allow"}
+              onCheckedChange={(allowed) => {
+                const previous = openrouterDataCollection;
+                const next = allowed ? "allow" : "deny";
+                setOpenrouterDataCollection(next);
+                changed();
+                void track(saveOpenRouterDataCollection({ dataCollection: next })).then((result) => {
+                  if (!toastResult(result).ok) setOpenrouterDataCollection(previous);
+                });
+              }}
+            />
+          </div>
+        )}
 
         <div className="sm:col-span-2">
           <ConnectionStatus connection={connection} onTest={() => void test()} />

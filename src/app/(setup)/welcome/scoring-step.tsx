@@ -7,10 +7,11 @@ import { toastResult } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { OPENROUTER_SCORING_MODEL, SCORER_INFO, SCORERS, type Scorer, type ScoringView } from "@/lib/scoring/scorers";
+import { Toggle } from "@/components/ui/toggle";
+import { OPENROUTER_SCORING_MODEL, openRouterScoringPrivacy, SCORER_INFO, SCORERS, type Scorer, type ScoringView } from "@/lib/scoring/scorers";
 import { WIKI } from "@/lib/setup/instructions";
 
-import { saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "../../(app)/settings/actions";
+import { saveOpenRouterScoringDataCollection, saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "../../(app)/settings/actions";
 import { ChoiceCards } from "./choice-cards";
 import { InstructionList } from "./instruction-list";
 
@@ -32,6 +33,7 @@ export function ScoringStep({ initial }: { initial: ScoringView }) {
   const [scorer, setScorer] = useState<Scorer>(initial.scorer);
   const [key, setKey] = useState("");
   const [model, setModel] = useState(initial.openrouterModel === OPENROUTER_SCORING_MODEL ? "" : initial.openrouterModel);
+  const [dataCollection, setDataCollection] = useState(initial.openrouterDataCollection ?? "deny");
   const [status, setStatus] = useState<Status>({ state: "idle" });
   const info = SCORER_INFO[scorer];
 
@@ -46,6 +48,7 @@ export function ScoringStep({ initial }: { initial: ScoringView }) {
     setStatus({ state: "checking" });
     if (key.trim() && !toastResult(await saveScoringKey({ scorer, change: { action: "set", value: key } })).ok) return setStatus({ state: "idle" });
     if (scorer === "OPENROUTER" && !toastResult(await saveOpenRouterScoringModel({ model })).ok) return setStatus({ state: "idle" });
+    if (scorer === "OPENROUTER" && !toastResult(await saveOpenRouterScoringDataCollection({ dataCollection })).ok) return setStatus({ state: "idle" });
     const result = toastResult(await testScoringModel({ scorer }));
     if (!result.ok) return setStatus({ state: "idle" });
     if (!result.data.connected) return setStatus({ state: "failed", message: result.data.message });
@@ -63,7 +66,7 @@ export function ScoringStep({ initial }: { initial: ScoringView }) {
             <dt className="font-medium">What it costs</dt>
             <dd className="text-pretty text-muted">{info.setup.cost}</dd>
             <dt className="font-medium">Your data</dt>
-            <dd className="text-pretty text-muted">{info.setup.data}</dd>
+            <dd className="text-pretty text-muted">{scorer === "OPENROUTER" ? openRouterScoringPrivacy(dataCollection) : info.setup.data}</dd>
           </dl>
           <InstructionList label={`Setting up ${info.name}`} steps={info.setup.steps} />
           <form
@@ -83,13 +86,21 @@ export function ScoringStep({ initial }: { initial: ScoringView }) {
               onChange={(event) => setKey(event.target.value)}
             />
             {scorer === "OPENROUTER" && (
-              <Input
-                label="Model"
-                placeholder={OPENROUTER_SCORING_MODEL}
-                hint={`An OpenRouter model that answers in JSON, by its id. Empty for ${OPENROUTER_SCORING_MODEL}, a cheap one that does.`}
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-              />
+              <>
+                <Input
+                  label="Model"
+                  placeholder={OPENROUTER_SCORING_MODEL}
+                  hint={`An OpenRouter model that answers in JSON, by its id. Empty for ${OPENROUTER_SCORING_MODEL}, a cheap one that does.`}
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                />
+                <Toggle
+                  label="Allow provider data collection"
+                  description="Let OpenRouter route to providers that may log or train on prompts. Required for :free models."
+                  checked={dataCollection === "allow"}
+                  onCheckedChange={(allowed) => setDataCollection(allowed ? "allow" : "deny")}
+                />
+              </>
             )}
             <Button type="submit" className="self-start" aria-disabled={status.state === "checking" || undefined}>
               {status.state === "checking" ? "Checking…" : "Check it"}

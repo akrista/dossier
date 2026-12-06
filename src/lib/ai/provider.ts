@@ -6,7 +6,7 @@ import { logServerWarning } from "@/lib/log";
 import type { TokenCount, UsageSink, UsageTask } from "@/lib/usage";
 import { withoutNul } from "@/lib/without-nul";
 
-import { AiError, toAiError } from "./errors";
+import { AiError, toAiError, type SettingsPlace } from "./errors";
 
 // One interface for every AI provider (E6-1): a local model through Ollama or
 // llama.cpp, LM Studio, any OpenAI-compatible server, Anthropic or Mistral.
@@ -107,6 +107,11 @@ export abstract class BaseProvider implements AIProvider {
     return true;
   }
 
+  /** Where Settings configures this provider, for actionable error messages. */
+  protected settingsPlace(): SettingsPlace {
+    return "Settings → AI provider";
+  }
+
   complete(request: CompletionRequest): Promise<string>;
   complete<T>(request: JsonCompletionRequest<T>): Promise<T>;
   async complete<T>(request: CompletionRequest | JsonCompletionRequest<T>): Promise<string | T> {
@@ -133,7 +138,7 @@ export abstract class BaseProvider implements AIProvider {
     // A NUL character in an answer can't be saved (public issue 127), wherever the answer goes.
     if (!schema) return withoutNul(answer.text);
     // Half a JSON answer can't be valid, and asking again only gets cut off again.
-    if (answer.cutOff) throw AiError.of("cut-off");
+    if (answer.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
 
     // E6-4: an answer that doesn't fit gets one more try, told what was wrong
     // and shown the schema, which a server that ignores it never passed on (#276).
@@ -147,7 +152,7 @@ export abstract class BaseProvider implements AIProvider {
         content: `That answer didn't match the required JSON format:\n${first.problem}\nReply again with only the corrected JSON, nothing else, matching this JSON schema:\n${JSON.stringify(toJSONSchema(schema))}`,
       },
     ]);
-    if (retry.cutOff) throw AiError.of("cut-off");
+    if (retry.cutOff) throw AiError.of("cut-off", undefined, this.settingsPlace());
     const second = validateJson(retry.text, schema);
     if (second.ok) return second.data;
     // What didn't fit, for the server log: the schema's paths, never the answer (#276).
@@ -173,7 +178,7 @@ export abstract class BaseProvider implements AIProvider {
   }
 
   private requireModel(): string {
-    if (!this.model) throw AiError.config("Choose a model in Settings → AI provider first.");
+    if (!this.model) throw AiError.config(`Choose a model in ${this.settingsPlace()} first.`);
     return this.model;
   }
 
@@ -184,7 +189,7 @@ export abstract class BaseProvider implements AIProvider {
     try {
       return await call(combined);
     } catch (error) {
-      throw toAiError(error, { model, cancelled: signal?.aborted, timedOut: timeout.aborted });
+      throw toAiError(error, { model, cancelled: signal?.aborted, timedOut: timeout.aborted, where: this.settingsPlace() });
     }
   }
 }

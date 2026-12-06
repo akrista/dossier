@@ -1,3 +1,5 @@
+import type { OpenRouterDataCollection } from "@/lib/ai/provider-options";
+
 // The scoring models (#274, E25-2): each one definition here, for the server,
 // Settings → Scoring, the setup guide and the Usage screen alike. The server
 // side of each (how it scores, how it's tested) is in src/lib/scoring/models.ts.
@@ -125,7 +127,18 @@ export const SCORER_INFO: Record<Scorer, ScorerInfo> = {
 export const SCORER_KEY_SETTINGS: readonly string[] = SCORERS.flatMap((scorer) => SCORER_INFO[scorer].key?.setting ?? []);
 
 /** What Settings → Scoring shows: the choice, each key's state (never a key) and OpenRouter's model. */
-export type ScoringView = { scorer: Scorer; keys: Partial<Record<Scorer, ScoringKeyState>>; openrouterModel: string };
+export type ScoringView = {
+  scorer: Scorer;
+  keys: Partial<Record<Scorer, ScoringKeyState>>;
+  openrouterModel: string;
+  openrouterDataCollection?: OpenRouterDataCollection;
+};
+
+/** Privacy note shown for OpenRouter scoring, reflecting whether `data_collection` is `"deny"` or `"allow"`. */
+export const openRouterScoringPrivacy = (dataCollection: OpenRouterDataCollection = "deny"): string =>
+  dataCollection === "allow"
+    ? `Each posting you score goes to OpenRouter and the company behind the model you chose, ${PROFILE_SENT}. Data collection is allowed, so providers (including :free models) may log or train on prompts.`
+    : SCORER_INFO.OPENROUTER.privacy!;
 
 export const scorerKeyMissing = (scorer: Scorer) => `Enter your ${SCORER_INFO[scorer].key?.label ?? "key"} in Settings → Scoring first.`;
 export const scorerKeyUnreadable = (scorer: Scorer) => `Your saved ${SCORER_INFO[scorer].key?.label ?? "key"} can't be read. Enter it again in Settings → Scoring.`;

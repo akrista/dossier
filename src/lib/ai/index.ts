@@ -82,13 +82,13 @@ export class FailoverAIProvider implements AIProvider {
  * A saved key that can't be read stops hosted providers with a clear message.
  */
 export function createProvider(config: AiConfig): AIProvider {
-  const { provider, baseUrl, model, apiKey, apiKeyProblem, timeoutMs } = config;
+  const { provider, baseUrl, model, apiKey, apiKeyProblem, timeoutMs, openrouterDataCollection } = config;
   if (apiKeyProblem && providerOption(provider).apiKey) throw AiError.config(apiKeyProblem);
   switch (provider) {
     case AiProvider.LOCAL:
       return new LocalProvider(baseUrl, model, timeoutMs, recordUsage);
     case AiProvider.OPENAI:
-      return new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs, recordUsage);
+      return new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs, recordUsage, { dataCollection: openrouterDataCollection });
     case AiProvider.ANTHROPIC:
       return new AnthropicProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
     case AiProvider.MISTRAL:

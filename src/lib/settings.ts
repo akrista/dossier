@@ -7,7 +7,7 @@ import { setupGuideSchema } from "@/lib/setup-guide";
 import { SCORERS } from "@/lib/scoring/scorers";
 import { startupsRefreshSchema } from "@/lib/startups/types";
 import { AGENT_MAX_SLOTS_PER_RUN } from "@/lib/agent/limits";
-import { AI_TIMEOUT_LIMITS } from "@/lib/ai/provider-options";
+import { AI_TIMEOUT_LIMITS, OPENROUTER_DATA_COLLECTION } from "@/lib/ai/provider-options";
 import { COVERS, coversFromScore, type Covers } from "@/lib/posting-coverage";
 
 /** Date styles for documents (SET-6), labelled with an example as in the prototype. */
@@ -150,6 +150,8 @@ const settingsSchema = z.object({
   model: z.string().nullable().catch(null),
   /** Encrypted with a key derived from DOSSIER_SECRET (E6-2); never sent to the client. */
   apiKeyEnc: z.string().nullable().catch(null),
+  /** OpenRouter `provider.data_collection` policy for Settings → AI provider; null uses global or `"deny"`. */
+  openrouterDataCollection: z.enum(OPENROUTER_DATA_COLLECTION).nullable().catch(null),
   /** Default key priority for users who may use global keys: user's BYOK key first, or global key first. */
   keyPreference: z.enum(KeyPreference).catch(KeyPreference.USER_FIRST),
   /** How long one AI request may take, in seconds (public issue 118); null for DOSSIER_AI_TIMEOUT_SECONDS's, or the provider's own. */
@@ -229,6 +231,8 @@ const settingsSchema = z.object({
   openrouterScoringKeyEnc: z.string().nullable().catch(null),
   /** The OpenRouter model that scores; null for the default (OPENROUTER_SCORING_MODEL). */
   openrouterScoringModel: z.string().trim().min(1).max(200).nullable().catch(null),
+  /** OpenRouter `provider.data_collection` policy for Settings → Scoring; null uses global or `"deny"`. */
+  openrouterScoringDataCollection: z.enum(OPENROUTER_DATA_COLLECTION).nullable().catch(null),
   // Job agent (E16): recurring searches, run once a day. Off until turned on.
   // It asks the source in Settings → Job search, with its key.
   agentEnabled: flag(false),

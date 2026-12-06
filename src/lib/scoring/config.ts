@@ -1,6 +1,7 @@
 import "server-only";
 
 import { KeyPreference } from "@/generated/prisma/enums";
+import type { OpenRouterDataCollection } from "@/lib/ai/provider-options";
 import { getUserContext } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
 import { DECISIONS_KEY, decryptSecret, OPENROUTER_SCORING_KEY, SecretUnreadable, TYPESAFE_KEY, type SecretKind } from "@/lib/secrets";
@@ -26,11 +27,14 @@ export type ScoringConfig = {
   keys: Partial<Record<Scorer, ScorerKeyConfig>>;
   /** The OpenRouter model that scores (E25-4). */
   openrouterModel: string;
+  /** OpenRouter's `provider.data_collection` policy for scoring; defaults to `"deny"`. */
+  openrouterDataCollection?: OpenRouterDataCollection;
 };
 
 const FROM_ENV: Record<NonNullable<Env["DOSSIER_SCORER"]>, Scorer> = { ai: "AI", jev: "JEV", "openai-decisions": "DECISIONS", openrouter: "OPENROUTER" };
 
-type SavedKeys = Pick<SettingsData, "scorer" | "typesafeKeyEnc"> & Partial<Pick<SettingsData, "decisionsKeyEnc" | "openrouterScoringKeyEnc" | "openrouterScoringModel">>;
+type SavedKeys = Pick<SettingsData, "scorer" | "typesafeKeyEnc"> &
+  Partial<Pick<SettingsData, "decisionsKeyEnc" | "openrouterScoringKeyEnc" | "openrouterScoringModel" | "openrouterScoringDataCollection">>;
 type KeyEnv = Pick<Env, "DOSSIER_SCORER" | "DOSSIER_TYPESAFE_KEY">;
 
 export function resolveScoringConfig(saved: SavedKeys, source: KeyEnv, secret?: string): ScoringConfig {
@@ -52,7 +56,13 @@ export function resolveScoringConfig(saved: SavedKeys, source: KeyEnv, secret?: 
     const fromEnv = info.envName ? source[info.envName] : undefined;
     keys[id] = fromEnv ? { key: fromEnv, keyState: "env" } : { key: null, keyState: "none" };
   }
-  return { scorer, saved: saved.scorer !== null, keys, openrouterModel: saved.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL };
+  return {
+    scorer,
+    saved: saved.scorer !== null,
+    keys,
+    openrouterModel: saved.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+    openrouterDataCollection: saved.openrouterScoringDataCollection ?? "deny",
+  };
 }
 
 /**
@@ -97,6 +107,7 @@ export function resolveUserScoringConfig(
     saved: userSettings.scorer !== null || globalSettings.scorer !== null,
     keys,
     openrouterModel: userSettings.openrouterScoringModel ?? globalSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+    openrouterDataCollection: userSettings.openrouterScoringDataCollection ?? globalSettings.openrouterScoringDataCollection ?? "deny",
   };
 }
 
@@ -121,6 +132,7 @@ export const scoringView = (config: ScoringConfig): ScoringView => ({
   scorer: config.scorer,
   keys: Object.fromEntries(Object.entries(config.keys).map(([id, key]) => [id, key.keyState])),
   openrouterModel: config.openrouterModel,
+  openrouterDataCollection: config.openrouterDataCollection ?? "deny",
 });
 
 /** A scoring model's key, or why there isn't one, in words; a model without a key needs none. */

@@ -146,12 +146,37 @@ describe("OpenAICompatibleProvider", () => {
     expect(requests[0].body).toMatchObject({ temperature: 0.2, max_tokens: 4096, response_format: { type: "json_schema" } });
   });
 
-  it("asks OpenRouter to skip companies that keep or train on prompts (E21-7)", async () => {
+  it("asks OpenRouter to skip companies that keep or train on prompts unless allowed (E21-7)", async () => {
     const requests = stubFetch(() => openaiChat('{"name":"Jane","years":9}'));
     for (const url of ["https://openrouter.ai/api/v1", "https://example.com/v1"]) {
       await new OpenAICompatibleProvider("OPENAI", url, "sk", "openai/gpt-6.1-terra", 60_000).complete({ ...ask, schema: Person });
     }
-    expect(requests.map((request) => (request.body as Record<string, unknown>).provider)).toEqual([{ data_collection: "deny" }, undefined]);
+    await new OpenAICompatibleProvider("OPENAI", "https://openrouter.ai/api/v1", "sk", "nvidia/nemotron-3-ultra-550b-a55b:free", 60_000, undefined, {
+      dataCollection: "allow",
+    }).complete({ ...ask, schema: Person });
+    expect(requests.map((request) => (request.body as Record<string, unknown>).provider)).toEqual([
+      { data_collection: "deny" },
+      undefined,
+      { data_collection: "allow" },
+    ]);
+  });
+
+  it("explains OpenRouter data-policy 404s and names the caller's Settings section", async () => {
+    stubFetch(() =>
+      json({ error: { message: "No endpoints found matching your data policy (Free model publication)." } }, { status: 404 }),
+    );
+    const scorer = new OpenAICompatibleProvider("OPENAI", "https://openrouter.ai/api/v1", "sk", "nvidia/nemotron-3-ultra-550b-a55b:free", 60_000, undefined, {
+      settingsPlace: "Settings → Scoring",
+    });
+    const policyErr = await failure(scorer.test());
+    expect(policyErr.kind).toBe("config");
+    expect(policyErr.message).toContain("Settings → Scoring");
+    expect(policyErr.message).toContain("data-collection policy");
+
+    stubFetch(() => json({ error: { message: "No endpoints found for unknown/model." } }, { status: 404 }));
+    const missingErr = await failure(scorer.test());
+    expect(missingErr.kind).toBe("model");
+    expect(missingErr.message).toBe("The server doesn't have the model “nvidia/nemotron-3-ultra-550b-a55b:free”. Pick another one in Settings → Scoring.");
   });
 
   it("puts the schema in the prompt for Ollama's cloud, which takes response_format without holding answers to it (#276)", async () => {

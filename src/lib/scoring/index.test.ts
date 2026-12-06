@@ -141,6 +141,20 @@ describe("OpenRouter as a scoring model (E25-4)", () => {
       expect(requests[0].headers.get("authorization")).toBe("Bearer sk-or");
       expect(requests[0].body).toMatchObject({ model: "mistralai/mistral-small-2603", provider: { data_collection: "deny" } });
       expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ task: "score-posting-openrouter", provider: "OPENROUTER", model: "mistralai/mistral-small-2603" }));
+
+      state.config = {
+        scorer: "OPENROUTER",
+        saved: true,
+        keys: { OPENROUTER: { key: "sk-or", keyState: "set" } },
+        openrouterModel: "nvidia/nemotron-3-ultra-550b-a55b:free",
+        openrouterDataCollection: "allow",
+      };
+      const freeScore = await loadPostingScorer();
+      await freeScore(posting, profile, signal);
+      expect(requests[1].body).toMatchObject({
+        model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+        provider: { data_collection: "allow" },
+      });
     } finally {
       vi.unstubAllGlobals();
     }

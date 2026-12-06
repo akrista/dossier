@@ -25,7 +25,9 @@ import {
   saveAiProvider,
   saveAiTimeout,
   saveApiKey,
+  saveOpenRouterDataCollection,
   saveScorer,
+  saveOpenRouterScoringDataCollection,
   saveOpenRouterScoringModel,
   saveScoringKey,
   setConnector,
@@ -292,7 +294,7 @@ describe("job search settings (E14-4, E22-3)", () => {
 describe("scoring settings (#274, E25-2)", () => {
   it("saves the scoring model, and its key encrypted for it only", async () => {
     const none = { JEV: "none", DECISIONS: "none", OPENROUTER: "none" };
-    expect(await saveScorer({ scorer: "JEV" })).toEqual({ ok: true, data: { scorer: "JEV", keys: none, openrouterModel: "openai/gpt-6-luna" } });
+    expect(await saveScorer({ scorer: "JEV" })).toEqual({ ok: true, data: { scorer: "JEV", keys: none, openrouterModel: "openai/gpt-6-luna", openrouterDataCollection: "deny" } });
     expect(await saveScoringKey({ scorer: "JEV", change: { action: "set", value: " ts_secret " } })).toMatchObject({ ok: true, data: { scorer: "JEV", keys: { ...none, JEV: "set" } } });
     const saved = await settings();
     expect(saved.scorer).toBe("JEV");
@@ -317,6 +319,10 @@ describe("scoring settings (#274, E25-2)", () => {
 
     expect(await saveOpenRouterScoringModel({ model: " mistralai/mistral-small-2603 " })).toMatchObject({ ok: true, data: { openrouterModel: "mistralai/mistral-small-2603" } });
     expect(await saveOpenRouterScoringModel({ model: "" })).toMatchObject({ ok: true, data: { openrouterModel: "openai/gpt-6-luna" } });
+    expect(await saveOpenRouterScoringDataCollection({ dataCollection: "allow" })).toMatchObject({ ok: true, data: { openrouterDataCollection: "allow" } });
+    expect(await saveOpenRouterDataCollection({ dataCollection: "allow" })).toEqual({ ok: true, data: { dataCollection: "allow" } });
+    expect((await settings()).openrouterScoringDataCollection).toBe("allow");
+    expect((await settings()).openrouterDataCollection).toBe("allow");
   });
 
   it("tests OpenAI Decisions with one short question", async () => {

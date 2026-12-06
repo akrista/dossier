@@ -6,11 +6,12 @@ import type { ReasoningEffort } from "openai/resources/shared";
 
 import type { UsageSink } from "@/lib/usage";
 
-import { AiError, TOO_LONG } from "../errors";
+import { AiError, TOO_LONG, type SettingsPlace } from "../errors";
+import type { OpenRouterDataCollection } from "../provider-options";
 import { BaseProvider, SCHEMA_REFUSED, withJsonSchema, type ChatAnswer, type ChatCall } from "../provider";
 import { keyGuardedFetch } from "./guarded-fetch";
 import { timedFetch } from "./timed-fetch";
-import { apiAddress, ignoresSchemas, serverAt, type Server } from "./servers";
+import { apiAddress, ignoresSchemas, serverAt, serverChat, type Server } from "./servers";
 
 /** How to ask for JSON, strongest first (E6-4). */
 const JSON_MODES = ["schema", "object", "prompt"] as const;
@@ -74,12 +75,21 @@ function refusal(error: InstanceType<typeof OpenAI.APIError>): string {
   return `${error.message} ${typeof raw === "string" ? raw : JSON.stringify(raw)}`;
 }
 
+export type OpenAICompatibleOptions = {
+  /** OpenRouter's `provider.data_collection` routing filter; defaults to `"deny"`. */
+  dataCollection?: OpenRouterDataCollection;
+  /** Where Settings configures this provider, for actionable error messages. */
+  settingsPlace?: SettingsPlace;
+};
+
 /** Any server that speaks the OpenAI chat completions API, including llama.cpp's server. */
 export class OpenAICompatibleProvider extends BaseProvider {
   protected readonly client: OpenAI;
   private readonly baseURL: string;
   /** What's different about this server, if it's a known one (servers.ts). */
   private readonly server: Server | undefined;
+  private readonly dataCollection: OpenRouterDataCollection | undefined;
+  private readonly place: SettingsPlace;
 
   constructor(
     readonly kind: "OPENAI" | "LOCAL" | "MISTRAL" | "LMSTUDIO",
@@ -88,10 +98,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
     model: string | null,
     timeoutMs: number,
     onUsage?: UsageSink,
+    options?: OpenAICompatibleOptions,
   ) {
     super(model, timeoutMs, onUsage);
     this.baseURL = apiAddress(baseURL);
     this.server = serverAt(this.baseURL);
+    this.dataCollection = options?.dataCollection;
+    this.place = options?.settingsPlace ?? "Settings → AI provider";
     // Local servers often need no key, but the SDK insists on one. It isn't
     // sent, as some servers refuse a made-up one even for a public model list.
     this.client = new OpenAI({
@@ -105,8 +118,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
     });
   }
 
+  protected override settingsPlace(): SettingsPlace {
+    return this.place;
+  }
+
   protected async chat(call: ChatCall): Promise<ChatAnswer> {
-    const key = `${this.baseURL} ${call.model}`;
+    const key = `${this.baseURL} ${call.model}${this.dataCollection ? ` ${this.dataCollection}` : ""}`;
     const schemaKey = call.json ? `${key} ${call.json.name}` : "";
     let known: Quirks = quirks.get(key) ?? {
       noTemperature: false,
@@ -138,7 +155,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
         }
         // As with an answer cut off: room for thinking, once, and from then on.
         if (NO_ROOM.test(message)) {
-          if (known.thinks || this.thinkingRoom() === 0) throw AiError.of("cut-off");
+          if (known.thinks || this.thinkingRoom() === 0) throw AiError.of("cut-off", undefined, this.settingsPlace());
           known = { ...known, thinks: true };
           quirks.set(key, known);
           continue;
@@ -210,7 +227,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
         ...(noTemperature || call.temperature === undefined ? {} : { temperature: call.temperature }),
         ...(maxCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
         ...(effort ? { reasoning_effort: effort } : {}),
-        ...this.server?.chat,
+        ...serverChat(this.server, { dataCollection: this.dataCollection }),
         ...responseFormat,
       },
       { signal: call.signal },

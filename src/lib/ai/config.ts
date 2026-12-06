@@ -10,7 +10,7 @@ import { isPrivateHost } from "@/lib/private-host";
 import { loadGlobalSettings, loadSettings } from "@/lib/settings-data";
 
 import { API_KEY_UNREADABLE, ApiKeyUnreadable, apiKeyState, decryptApiKey } from "./api-key";
-import { DEFAULT_TIMEOUT_SECONDS, type AiSettingsView, type KeyState } from "./provider-options";
+import { DEFAULT_TIMEOUT_SECONDS, type AiSettingsView, type KeyState, type OpenRouterDataCollection } from "./provider-options";
 
 // Which provider to use and how to reach it (E6-1): what's saved in Settings,
 // or else the DOSSIER_AI_* variables, or else the defaults below.
@@ -23,6 +23,8 @@ export type AiConfig = {
   /** Why the saved key can't be used, e.g. DOSSIER_SECRET changed. */
   apiKeyProblem: string | null;
   timeoutMs: number;
+  /** OpenRouter's `provider.data_collection` routing filter; defaults to `"deny"`. */
+  openrouterDataCollection?: OpenRouterDataCollection;
   /** True when the provider and server address come from administrator-managed global settings. */
   fromGlobal?: boolean;
 };
@@ -50,6 +52,7 @@ type SavedSettings = {
   apiKeyEnc: string | null;
   /** Missing in tests that predate it. */
   aiTimeoutSeconds?: number | null;
+  openrouterDataCollection?: OpenRouterDataCollection | null;
 };
 
 type AiEnv = Pick<
@@ -91,6 +94,7 @@ export function resolveAiConfig(saved: SavedSettings | null, source: AiEnv, secr
     apiKeyProblem,
     // Settings → AI provider's timeout, whichever provider (public issue 118).
     timeoutMs: (saved?.aiTimeoutSeconds ?? source.DOSSIER_AI_TIMEOUT_SECONDS ?? defaults.timeoutSeconds) * 1000,
+    ...(saved?.openrouterDataCollection ? { openrouterDataCollection: saved.openrouterDataCollection } : {}),
   };
 }
 
@@ -223,6 +227,9 @@ export function resolveAiConfigChain(
       model: userSettings?.model ?? (userSettings?.provider && userSettings.provider !== globalConfig.provider ? null : globalConfig.model),
       apiKeyEnc: userSettings?.apiKeyEnc ?? null,
       aiTimeoutSeconds: userSettings?.aiTimeoutSeconds ?? globalSettings?.aiTimeoutSeconds ?? null,
+      openrouterDataCollection:
+        userSettings?.openrouterDataCollection ??
+        (userSettings?.provider && userSettings.provider !== globalConfig.provider ? null : globalSettings?.openrouterDataCollection ?? null),
     };
     const userConfig = resolveAiConfig(effectiveUserSaved, noKeyEnv, options.secret);
 
@@ -232,7 +239,8 @@ export function resolveAiConfigChain(
       ordered[0].provider === ordered[1].provider &&
       ordered[0].baseUrl === ordered[1].baseUrl &&
       ordered[0].model === ordered[1].model &&
-      ordered[0].apiKey === ordered[1].apiKey
+      ordered[0].apiKey === ordered[1].apiKey &&
+      ordered[0].openrouterDataCollection === ordered[1].openrouterDataCollection
     ) {
       return [ordered[0]];
     }
@@ -250,12 +258,31 @@ export function resolveAiConfigChain(
       model: userSettings.model ?? (globalSettings?.provider === userSettings.provider ? globalSettings.model : null),
       apiKeyEnc: sameGlobalServer ? globalSettings.apiKeyEnc : null,
       aiTimeoutSeconds: userSettings.aiTimeoutSeconds ?? globalSettings?.aiTimeoutSeconds ?? null,
+      openrouterDataCollection: userSettings.openrouterDataCollection ?? (sameGlobalServer ? globalSettings?.openrouterDataCollection ?? null : null),
     };
     return [{ ...resolveAiConfig(mergedSaved, source, options.secret), fromGlobal: !userSettings.baseUrl && sameGlobalServer }];
   }
 
-  if (userSettings?.aiTimeoutSeconds !== undefined && userSettings.aiTimeoutSeconds !== null) {
-    return [{ ...resolveAiConfig({ ...(globalSettings ?? { provider: null, baseUrl: null, model: null, apiKeyEnc: null }), aiTimeoutSeconds: userSettings.aiTimeoutSeconds }, source, options.secret), fromGlobal: true }];
+  if (
+    (userSettings?.aiTimeoutSeconds !== undefined && userSettings.aiTimeoutSeconds !== null) ||
+    (userSettings?.openrouterDataCollection !== undefined && userSettings.openrouterDataCollection !== null)
+  ) {
+    return [
+      {
+        ...resolveAiConfig(
+          {
+            ...(globalSettings ?? { provider: null, baseUrl: null, model: null, apiKeyEnc: null }),
+            ...(userSettings.aiTimeoutSeconds !== undefined && userSettings.aiTimeoutSeconds !== null ? { aiTimeoutSeconds: userSettings.aiTimeoutSeconds } : {}),
+            ...(userSettings.openrouterDataCollection !== undefined && userSettings.openrouterDataCollection !== null
+              ? { openrouterDataCollection: userSettings.openrouterDataCollection }
+              : {}),
+          },
+          source,
+          options.secret,
+        ),
+        fromGlobal: true,
+      },
+    ];
   }
 
   return [globalConfig];
@@ -310,6 +337,7 @@ export async function loadAiSettingsView(): Promise<AiSettingsView> {
     test: test && test.provider === config.provider && test.baseUrl === config.baseUrl && test.model === model ? { at: test.at, ok: test.ok, seconds: test.seconds, error: test.error } : null,
     timeoutSeconds: saved.aiTimeoutSeconds,
     envTimeoutSeconds: env.DOSSIER_AI_TIMEOUT_SECONDS ?? null,
+    openrouterDataCollection: config.openrouterDataCollection ?? "deny",
   };
 }
 

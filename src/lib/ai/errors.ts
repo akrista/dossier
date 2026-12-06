@@ -17,6 +17,8 @@ export type AiErrorKind =
   | "provider"
   | "not-posting";
 
+export type SettingsPlace = "Settings → AI provider" | "Settings → Scoring";
+
 const MESSAGES: Record<Exclude<AiErrorKind, "model" | "config">, string> = {
   unreachable: "Couldn't reach the server. Check the address and that it's running.",
   auth: "The server didn't accept the API key. Check it in Settings → AI provider.",
@@ -48,12 +50,22 @@ export class AiError extends Error {
     return this.kind !== "config" && this.kind !== "cancelled" && this.kind !== "not-posting";
   }
 
-  static of(kind: Exclude<AiErrorKind, "model" | "config">, detail?: string): AiError {
+  static of(kind: Exclude<AiErrorKind, "model" | "config">, detail?: string, where: SettingsPlace = "Settings → AI provider"): AiError {
+    if (kind === "auth") return new AiError(kind, `The server didn't accept the API key. Check it in ${where}.`, detail);
+    if (kind === "cut-off") return new AiError(kind, `The model's answer was cut off before it was finished. Try again, or pick another model in ${where}.`, detail);
     return new AiError(kind, MESSAGES[kind], detail);
   }
 
-  static unknownModel(model: string, detail?: string): AiError {
-    return new AiError("model", `The server doesn't have the model “${model}”. Pick another one in Settings → AI provider.`, detail);
+  static unknownModel(model: string, detail?: string, where: SettingsPlace = "Settings → AI provider"): AiError {
+    return new AiError("model", `The server doesn't have the model “${model}”. Pick another one in ${where}.`, detail);
+  }
+
+  static dataPolicy(model: string, detail?: string, where: SettingsPlace = "Settings → AI provider"): AiError {
+    return new AiError(
+      "config",
+      `No OpenRouter provider for “${model}” matches your data-collection policy. Allow data collection in ${where} (and OpenRouter's privacy settings for :free models), or pick a paid model.`,
+      detail,
+    );
   }
 
   static config(message: string): AiError {
@@ -69,6 +81,9 @@ const TIMEOUT_CODES = new Set(["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"
 /** Whether a message from a provider says the input didn't fit the model's context. */
 export const TOO_LONG = /context|too long|too many tokens|maximum.*tokens|token limit|exceeds/i;
 
+/** Whether an OpenRouter 404 says every provider for the model was filtered out by `data_collection` / account privacy rules. */
+export const DATA_POLICY_REFUSED = /matching your data policy|no allowed providers are available/i;
+
 /** The Node.js network error behind a failed fetch, if it's one of `codes`. */
 function networkCode(error: unknown, codes: ReadonlySet<string> = CONNECTION_CODES): string | undefined {
   let current: unknown = error;
@@ -80,7 +95,15 @@ function networkCode(error: unknown, codes: ReadonlySet<string> = CONNECTION_COD
   return undefined;
 }
 
-type HttpLike = { status?: unknown; status_code?: unknown; name?: unknown; message?: unknown; type?: unknown; code?: unknown };
+type HttpLike = {
+  status?: unknown;
+  status_code?: unknown;
+  name?: unknown;
+  message?: unknown;
+  type?: unknown;
+  code?: unknown;
+  error?: { metadata?: { raw?: unknown } };
+};
 
 /** An error's type or code as the server named it, such as Groq's json_validate_failed; never free text. */
 function errorName(value: unknown): string | undefined {
@@ -93,7 +116,7 @@ function errorName(value: unknown): string | undefined {
  */
 export function toAiError(
   error: unknown,
-  { model, cancelled, timedOut }: { model: string; cancelled?: boolean; timedOut?: boolean },
+  { model, cancelled, timedOut, where = "Settings → AI provider" }: { model: string; cancelled?: boolean; timedOut?: boolean; where?: SettingsPlace },
 ): AiError {
   if (error instanceof AiError) return error;
   // The SDKs wrap what their fetch throws, e.g. a refused redirect (keyGuardedFetch).
@@ -103,7 +126,9 @@ export function toAiError(
 
   const e = (error ?? {}) as HttpLike;
   const name = typeof e.name === "string" ? e.name : "Error";
-  const message = typeof e.message === "string" ? e.message : "";
+  const raw = e.error?.metadata?.raw;
+  const rawText = typeof raw === "string" ? ` ${raw}` : raw ? ` ${JSON.stringify(raw)}` : "";
+  const message = `${typeof e.message === "string" ? e.message : ""}${rawText}`;
   const status = typeof e.status === "number" ? e.status : typeof e.status_code === "number" ? e.status_code : undefined;
   const detail = [name, status, errorName(e.type), errorName(e.code)].filter(Boolean).join(" ");
 
@@ -117,9 +142,9 @@ export function toAiError(
   switch (status) {
     case 401:
     case 403:
-      return AiError.of("auth", detail);
+      return AiError.of("auth", detail, where);
     case 404:
-      return AiError.unknownModel(model, detail);
+      return DATA_POLICY_REFUSED.test(message) ? AiError.dataPolicy(model, detail, where) : AiError.unknownModel(model, detail, where);
     case 413:
       return AiError.of("too-long", detail);
     case 429:
@@ -132,6 +157,6 @@ export function toAiError(
       return TOO_LONG.test(message) ? AiError.of("too-long", detail) : AiError.of("provider", detail);
   }
   // Ollama answers an unknown model with a plain error, whatever its status.
-  if (/model .*not found|pull the model/i.test(message)) return AiError.unknownModel(model, detail);
+  if (/model .*not found|pull the model/i.test(message)) return AiError.unknownModel(model, detail, where);
   return AiError.of("provider", detail);
 }

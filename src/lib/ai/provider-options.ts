@@ -110,6 +110,18 @@ export const API_KEY_UNREADABLE = "Your saved API key can't be read. Please ente
 /** What Settings may know about the API key: never the key itself. */
 export type KeyState = "none" | "set" | "unreadable" | "env";
 
+/** OpenRouter's `provider.data_collection` routing filter: `"deny"` skips providers that retain or train on prompts; `"allow"` permits all providers (including `:free` models). */
+export const OPENROUTER_DATA_COLLECTION = ["deny", "allow"] as const;
+export type OpenRouterDataCollection = (typeof OPENROUTER_DATA_COLLECTION)[number];
+
+/** Whether `address` points to OpenRouter (`openrouter.ai` or a subdomain). */
+export function isOpenRouterUrl(address: string): boolean {
+  const trimmed = address.trim();
+  if (!URL.canParse(trimmed)) return false;
+  const host = new URL(trimmed).hostname.toLowerCase();
+  return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+}
+
 /** What the AI provider section starts from. */
 export type AiSettingsView = {
   provider: AiProvider;
@@ -124,4 +136,6 @@ export type AiSettingsView = {
   timeoutSeconds: number | null;
   /** DOSSIER_AI_TIMEOUT_SECONDS, if it's set. */
   envTimeoutSeconds: number | null;
+  /** OpenRouter's `provider.data_collection` policy when `baseUrl` is OpenRouter; defaults to `"deny"`. */
+  openrouterDataCollection?: OpenRouterDataCollection;
 };

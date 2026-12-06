@@ -1,6 +1,7 @@
 import "server-only";
 
 import { AiError, createProvider, getAiProvider } from "@/lib/ai";
+import type { OpenRouterDataCollection } from "@/lib/ai/provider-options";
 import { OpenAICompatibleProvider } from "@/lib/ai/providers/openai-compatible";
 import { isAiConfigured, loadAiConfig } from "@/lib/ai/config";
 import { loadTaskOptions } from "@/lib/ai/task-options";
@@ -39,9 +40,15 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1";
 const OPENROUTER_TIMEOUT_MS = 120_000;
 
 /** A provider for scoring with an OpenRouter model, its tokens counted on its own Usage row (E25-4). */
-function openRouterScorer(key: string, model: string, timeoutMs = OPENROUTER_TIMEOUT_MS) {
-  return new OpenAICompatibleProvider("OPENAI", OPENROUTER_URL, key, model, timeoutMs, (entry) =>
-    recordUsage({ ...entry, task: entry.task === "score-posting" ? "score-posting-openrouter" : entry.task, provider: "OPENROUTER" }),
+function openRouterScorer(key: string, model: string, dataCollection: OpenRouterDataCollection = "deny", timeoutMs = OPENROUTER_TIMEOUT_MS) {
+  return new OpenAICompatibleProvider(
+    "OPENAI",
+    OPENROUTER_URL,
+    key,
+    model,
+    timeoutMs,
+    (entry) => recordUsage({ ...entry, task: entry.task === "score-posting" ? "score-posting-openrouter" : entry.task, provider: "OPENROUTER" }),
+    { dataCollection, settingsPlace: "Settings → Scoring" },
   );
 }
 
@@ -100,7 +107,7 @@ export const SCORING_MODELS: Record<Scorer, ScoringModel> = {
   OPENROUTER: {
     problem: async (config) => scorerKey(config, "OPENROUTER").problem,
     async load(config) {
-      const provider = openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel);
+      const provider = openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, config.openrouterDataCollection);
       const options = await loadTaskOptions();
       return async (posting, profile, signal) => {
         const { data, promptVersion } = await scorePosting(provider, { posting, lines: postingLines(posting.description), profile }, { ...options, signal });
@@ -108,7 +115,7 @@ export const SCORING_MODELS: Record<Scorer, ScoringModel> = {
       };
     },
     async test(config, timeoutMs) {
-      const { model } = await openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, timeoutMs).test();
+      const { model } = await openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, config.openrouterDataCollection, timeoutMs).test();
       return { model };
     },
   },

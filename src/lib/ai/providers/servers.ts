@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { OpenRouterDataCollection } from "../provider-options";
 import { appVersion } from "@/lib/version";
 
 /**
@@ -81,6 +82,14 @@ export function serverAt(baseURL: string): Server | undefined {
  */
 export function ignoresSchemas(baseURL: string, model: string): boolean {
   return serverAt(baseURL)?.ignoresSchemas === true || model.endsWith("-cloud");
+}
+
+/** The extra chat fields for `server`, honoring the user's OpenRouter `data_collection` choice when set. */
+export function serverChat(server: Server | undefined, options?: { dataCollection?: OpenRouterDataCollection }): Record<string, unknown> | undefined {
+  if (server?.domain === "openrouter.ai" && options?.dataCollection) {
+    return { provider: { data_collection: options.dataCollection } };
+  }
+  return server?.chat;
 }
 
 /** `baseURL` with the path its server's API is at; other addresses as they are. */

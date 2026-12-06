@@ -13,7 +13,7 @@ import { getUserContext, runUnscoped } from "@/lib/auth/user-context";
 import { AiError, createProvider } from "@/lib/ai";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
 import { isNonAdminAiCaller, keyEnding, keyStateOf, loadAiConfig, loadAiSettingsView, resolveAiConfig, sameServer, verifyNonAdminAiTarget } from "@/lib/ai/config";
-import { AI_TIMEOUT_LIMITS, type KeyState } from "@/lib/ai/provider-options";
+import { AI_TIMEOUT_LIMITS, OPENROUTER_DATA_COLLECTION, type KeyState } from "@/lib/ai/provider-options";
 import { DOCUMENT_LANGUAGES } from "@/lib/document-language";
 import { deleteAllBackups } from "@/lib/backups";
 import { env } from "@/lib/env";
@@ -122,6 +122,15 @@ export const saveAiTimeout = action(
   async ({ seconds }) => {
     await saveSettings({ aiTimeoutSeconds: seconds });
     return { seconds };
+  },
+);
+
+/** Saves OpenRouter's `provider.data_collection` policy (`"deny"` or `"allow"`) for Settings → AI provider. */
+export const saveOpenRouterDataCollection = action(
+  z.object({ dataCollection: z.enum(OPENROUTER_DATA_COLLECTION) }),
+  async ({ dataCollection }) => {
+    await saveSettings({ openrouterDataCollection: dataCollection, aiTest: null });
+    return { dataCollection };
   },
 );
 
@@ -399,6 +408,15 @@ export const saveOpenRouterScoringModel = action(z.object({ model: z.string().tr
   await saveSettings({ openrouterScoringModel: model || null });
   return loadScoringView();
 });
+
+/** Saves OpenRouter's `provider.data_collection` policy (`"deny"` or `"allow"`) for Settings → Scoring. */
+export const saveOpenRouterScoringDataCollection = action(
+  z.object({ dataCollection: z.enum(OPENROUTER_DATA_COLLECTION) }),
+  async ({ dataCollection }) => {
+    await saveSettings({ openrouterScoringDataCollection: dataCollection });
+    return loadScoringView();
+  },
+);
 
 /** "Test connection" for a scoring model: one short question, timed. It costs a few dozen tokens. */
 export const testScoringModel = action(z.object({ scorer: z.enum(SCORERS) }), async ({ scorer }) => testScorer(scorer, TEST_TIMEOUT_MS));
