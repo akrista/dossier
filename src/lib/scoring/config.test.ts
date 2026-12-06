@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { KeyPreference } from "@/generated/prisma/enums";
 import { DECISIONS_KEY, encryptSecret, JOB_SOURCE_KEY, OPENROUTER_SCORING_KEY, TYPESAFE_KEY } from "@/lib/secrets";
 
-import { resolveScoringConfig, scorerKey, scoringView } from "./config";
+import { resolveScoringConfig, resolveUserScoringConfig, scorerKey, scoringView } from "./config";
 
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32) } }));
 
@@ -47,5 +48,24 @@ describe("scorerKey and scoringView", () => {
 
   it("never shows a key", () => {
     expect(scoringView({ scorer: "JEV", saved: true, keys: { JEV: { key: "ts_secret", keyState: "set" } }, openrouterModel: "openai/gpt-6-luna" })).toEqual({ scorer: "JEV", keys: { JEV: "set" }, openrouterModel: "openai/gpt-6-luna" });
+  });
+
+  it("maps inherited global scoring keys to 'env' for users while keeping personal keys 'set'", () => {
+    const globalSaved = {
+      scorer: "JEV" as const,
+      typesafeKeyEnc: encryptSecret(TYPESAFE_KEY, "ts_global"),
+      decisionsKeyEnc: encryptSecret(DECISIONS_KEY, "dec_global"),
+      keyPreference: KeyPreference.USER_FIRST,
+    };
+    const inherited = resolveUserScoringConfig(nothingSaved, globalSaved, {}, { allowGlobalKeys: true });
+    expect(scorerKey(inherited, "JEV")).toEqual({ key: "ts_global", problem: null });
+    expect(scoringView(inherited)).toMatchObject({ scorer: "JEV", keys: { JEV: "env", DECISIONS: "env", OPENROUTER: "none" } });
+
+    const byokOnly = resolveUserScoringConfig(nothingSaved, globalSaved, { DOSSIER_SCORER: "jev", DOSSIER_TYPESAFE_KEY: "ts_env" }, { allowGlobalKeys: false });
+    expect(scoringView(byokOnly)).toMatchObject({ scorer: "AI", keys: { JEV: "none", DECISIONS: "none", OPENROUTER: "none" } });
+
+    const userOverride = resolveUserScoringConfig({ scorer: "JEV", typesafeKeyEnc: encryptSecret(TYPESAFE_KEY, "ts_personal") }, globalSaved, {}, { allowGlobalKeys: true });
+    expect(scorerKey(userOverride, "JEV")).toEqual({ key: "ts_personal", problem: null });
+    expect(scoringView(userOverride).keys.JEV).toBe("set");
   });
 });

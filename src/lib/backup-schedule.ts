@@ -1,12 +1,14 @@
 import "server-only";
 
-import { stat, unlink } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
 import path from "node:path";
 
-import { backupsDir, listBackups, writeBackup } from "@/lib/backups";
+import { currentUserId, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { backupsDir, listAllNightlyBackups, listBackups, writeBackup } from "@/lib/backups";
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { prisma } from "@/lib/prisma";
+import { loadGlobalSettings, saveGlobalSettings } from "@/lib/settings-data";
 
 // Nightly backups (E10-7, SET-10): while "Nightly backups" is on, an export
 // is written at 03:00 server time, and backups older than
@@ -29,41 +31,63 @@ export function nextRun(now: Date): Date {
 }
 
 /** Deletes backups older than the retention; returns how many went. */
-export async function pruneBackups(now: Date, days = env.DOSSIER_BACKUP_RETENTION_DAYS): Promise<number> {
+export async function pruneBackups(now: Date, days = env.DOSSIER_BACKUP_RETENTION_DAYS, userId = currentUserId()): Promise<number> {
   const cutoff = now.getTime() - days * DAY_MS;
-  const old = (await listBackups()).filter((backup) => backup.modified.getTime() < cutoff);
-  await Promise.all(old.map((backup) => unlink(path.join(backupsDir(), backup.name)).catch(() => {})));
+  const dir = backupsDir(userId);
+  const old = (await listBackups(userId)).filter((backup) => backup.modified.getTime() < cutoff);
+  await Promise.all(old.map((backup) => unlink(path.join(dir, backup.name)).catch(() => {})));
   return old.length;
 }
 
 /**
- * One night's run: a backup if they're on, then tidying up. A failure is
- * kept in Settings, so the row can show it, and cleared by the next success.
+ * One night's run: a per-user backup for every active user if nightly backups
+ * are enabled globally, then tidying up. A failure is kept in global Settings,
+ * so the Admin row can show it, and cleared by the next success.
  */
 export async function runNightlyBackup(now = new Date()): Promise<"written" | "off"> {
-  if (!(await loadSettings()).nightlyBackup) return "off";
+  if (!(await loadGlobalSettings()).nightlyBackup) return "off";
   try {
-    await writeBackup("nightly", now);
-    await pruneBackups(now);
-    await saveSettings({ backupProblem: null });
+    const users = (prisma as { user?: unknown }).user
+      ? await runUnscoped(() =>
+          prisma.user.findMany({
+            where: { disabledAt: null },
+            select: { id: true, role: true, allowGlobalKeys: true, keyPreference: true },
+          }),
+        )
+      : [];
+    if (users.length > 0) {
+      for (const user of users) {
+        await runWithUserId(
+          user.id,
+          async () => {
+            await writeBackup("nightly", now, user.id);
+            await pruneBackups(now, undefined, user.id);
+          },
+          user,
+        );
+      }
+    } else {
+      await writeBackup("nightly", now);
+      await pruneBackups(now);
+    }
+    await saveGlobalSettings({ backupProblem: null });
     return "written";
   } catch (error) {
     logServerError("nightly backup", error);
-    await saveSettings({ backupProblem: error instanceof Error ? error.message : "The backup couldn't be written." }).catch(() => {});
+    await saveGlobalSettings({ backupProblem: error instanceof Error ? error.message : "The backup couldn't be written." }).catch(() => {});
     throw error;
   }
 }
 
-/** When the newest nightly backup was written, if any. */
+/** When the newest nightly backup was written across the instance, if any. */
 export async function lastNightlyBackup(): Promise<Date | null> {
-  const [latest] = (await listBackups()).filter((backup) => backup.name.startsWith("dossier-backup-nightly-"));
-  if (!latest) return null;
-  return (await stat(path.join(backupsDir(), latest.name)).catch(() => null))?.mtime ?? null;
+  const [latest] = await listAllNightlyBackups();
+  return latest?.modified ?? null;
 }
 
 /** At the start: the backup the last night missed, when the newest is over a day old or there's none. */
 export async function catchUpBackup(now = new Date()): Promise<"written" | "off" | "recent"> {
-  if (!(await loadSettings()).nightlyBackup) return "off";
+  if (!(await loadGlobalSettings()).nightlyBackup) return "off";
   const last = await lastNightlyBackup();
   if (last && now.getTime() - last.getTime() < DAY_MS) return "recent";
   return runNightlyBackup(now);

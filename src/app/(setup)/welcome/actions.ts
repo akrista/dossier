@@ -5,7 +5,7 @@ import { z } from "zod";
 import { action, ActionError } from "@/lib/action";
 import { AiError, createProvider } from "@/lib/ai";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
-import { loadAiConfig, sameServer } from "@/lib/ai/config";
+import { isNonAdminAiCaller, loadAiConfig, sameServer } from "@/lib/ai/config";
 import { loadSettings, saveSettings } from "@/lib/settings-data";
 import { AI_CHOICES, aiChoice, LOCAL_ADDRESSES, pickModel, type AiChoiceId } from "@/lib/setup/ai-choices";
 import { SETUP_STEPS } from "@/lib/setup-guide";
@@ -63,6 +63,9 @@ export const connectAi = action(z.object({ choice: z.enum(choiceIds), key: z.str
  * first that does, with a model it has.
  */
 export const findLocalAi = action(z.object({ choice: z.enum(["lmstudio", "ollama"]) }), async ({ choice: id }) => {
+  if (isNonAdminAiCaller()) {
+    throw new ActionError("Local AI servers (Ollama and LM Studio) can only be configured by an administrator.");
+  }
   const choice = aiChoice(id);
   const saved = await loadSettings();
   for (const baseUrl of LOCAL_ADDRESSES[id]) {

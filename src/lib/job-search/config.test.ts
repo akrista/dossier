@@ -210,4 +210,27 @@ describe("resolveJobSearchConfigChain & credentialsChainFor", () => {
       { key: "ak_user", host: "openwebninja" },
     ]);
   });
+
+  it("redacts global plaintext fields and maps global key states to 'env' in jobSearchView for non-admins", () => {
+    const globalAdzuna = {
+      ...nothingSaved,
+      jobSource: "ADZUNA" as const,
+      adzunaAppId: "global-adzuna-id",
+      adzunaKeyEnc: encryptSecret(JOB_SOURCE_KEY, "global-adzuna-secret"),
+    };
+    const chain = resolveJobSearchConfigChain(nothingSaved, globalAdzuna, noEnv, {
+      allowGlobalKeys: true,
+      isAdmin: false,
+    });
+    // Runtime search still receives the global credentials:
+    expect(credentialsChainFor(chain, "ADZUNA")).toEqual([{ appId: "global-adzuna-id", key: "global-adzuna-secret" }]);
+    // Browser view never leaks global plaintext appId or personal "set" keyState to non-admins:
+    const view = jobSearchView(chain[0]);
+    const adzunaView = view.portals.find((p) => p.id === "ADZUNA")!;
+    expect(JSON.stringify(view)).not.toContain("global-adzuna-id");
+    expect(adzunaView.fields).toEqual([
+      { name: "appId", label: "App ID", type: "text", value: "" },
+      { name: "key", label: "App key", type: "secret", keyState: "env", envName: "DOSSIER_ADZUNA_KEY" },
+    ]);
+  });
 });

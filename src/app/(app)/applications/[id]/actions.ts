@@ -253,6 +253,7 @@ export const saveUnit = action(
     expected: z.string(),
   }),
   async ({ id, document, unitId, text, expected }) => {
+    if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
     const clean = cleanUnitText(unitId, text);
     // The email's recipient may be left empty, for the mail app to fill in.
     if (!clean && !(document === DocumentKind.EMAIL && unitId === "to")) {
@@ -292,6 +293,7 @@ export const startRegenerating = action(
     shown: z.string().trim().min(1).max(2000).optional(),
   }),
   async ({ id, document, unitId, shown }) => {
+    if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
     const frame = document === DocumentKind.COVER_LETTER && isFrameUnit(unitId);
     // The sender, date and signature come from the profile and the day, not the AI (E8-11).
     if ((frame && !WRITTEN_FRAME_UNITS.has(unitId)) || (document === DocumentKind.EMAIL && !WRITTEN_EMAIL_UNITS.has(unitId))) {
@@ -411,6 +413,7 @@ const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${nam
  * never overwritten; the answer says which.
  */
 export const undoMessage = action(z.object({ id: z.string().min(1), messageId: z.string().min(1) }), async ({ id, messageId }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const message = await prisma.chatMessage.findFirst({ where: { id: messageId, applicationId: id, role: ChatRole.AI } });
   const edits = message && editsSchema.safeParse(message.edits);
   if (!message || !edits?.success || edits.data.length === 0) throw new ActionError("There's nothing to undo in that message.");
@@ -510,6 +513,7 @@ export const startPreparing = action(z.object({ id: z.string().min(1) }), async 
 export const tickPrep = action(
   z.object({ id: z.string().min(1), interviewId: z.string().min(1), index: z.number().int().min(0), done: z.boolean() }),
   async ({ id, interviewId, index, done }) => {
+    if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
     const interview = await prisma.interview.findFirst({ where: { id: interviewId, applicationId: id }, select: { prep: true } });
     const prep = prepSchema.safeParse(interview?.prep);
     if (!interview || !prep.success || !prep.data[index]) throw new ActionError(ROUND_GONE);
@@ -531,6 +535,7 @@ export const updateInterview = action(
     notes: z.string().trim().max(10_000),
   }),
   async ({ id, interviewId, minutes, place, people, notes }) => {
+    if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
     const { count } = await prisma.interview.updateMany({ where: { id: interviewId, applicationId: id }, data: { minutes, place, people, notes } });
     if (count === 0) throw new ActionError(ROUND_GONE);
     refresh(id);
@@ -628,6 +633,7 @@ export const markKnownGap = action(z.object({ id: z.string().min(1), requirement
 
 /** Undo on "I don't have this". */
 export const forgetKnownGap = action(z.object({ id: z.string().min(1), requirement: z.string().trim().min(1).max(2000) }), async ({ id, requirement }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   await prisma.knownGap.deleteMany({ where: { applicationId: id, requirement } });
   refresh(id);
   return null;
@@ -650,6 +656,7 @@ const NOTE_GONE = "That note no longer exists.";
 export const updateNote = action(
   z.object({ id: z.string().min(1), noteId: z.string().min(1), body: noteBody }),
   async ({ id, noteId, body }) => {
+    if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
     const { count } = await prisma.note.updateMany({ where: { id: noteId, applicationId: id }, data: { body } });
     if (count === 0) throw new ActionError(NOTE_GONE);
     refresh(id);
@@ -659,6 +666,7 @@ export const updateNote = action(
 
 /** Deletes a note at once; it comes back with its date through `restoreNote` (Undo on the toast). */
 export const deleteNote = action(z.object({ id: z.string().min(1), noteId: z.string().min(1) }), async ({ id, noteId }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const note = await prisma.note.findFirst({ where: { id: noteId, applicationId: id } });
   if (!note) throw new ActionError(NOTE_GONE);
   await prisma.note.delete({ where: { id: note.id } });
@@ -706,6 +714,7 @@ export const leaveOutUnit = action(z.object({ id: z.string().min(1), unitId: z.s
  * to fit the page limit. Putting back twice changes nothing more.
  */
 export const putBackTrimmed = action(z.object({ id: z.string().min(1), index: z.number().int().min(0) }), async ({ id, index }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const row = await prisma.document.findUnique({ where: { applicationId_kind: { applicationId: id, kind: DocumentKind.RESUME } } });
   const trimmed = row ? trimmedSchema.safeParse(row.trimmed) : null;
   const item = trimmed?.success ? trimmed.data[index] : undefined;
@@ -735,6 +744,7 @@ const VERSION_GONE = "That version no longer exists. Open the history again to s
 
 /** A document's versions, newest first, without their units. */
 export const listVersions = action(z.object({ id: z.string().min(1), document: z.enum(DocumentKind) }), async ({ id, document }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const versions = await prisma.documentVersion.findMany({
     where: { document: { applicationId: id, kind: document } },
     orderBy: { createdAt: "desc" },
@@ -745,6 +755,7 @@ export const listVersions = action(z.object({ id: z.string().min(1), document: z
 
 /** One version's units, to look at before restoring it. */
 export const loadVersion = action(z.object({ id: z.string().min(1), versionId: z.string().min(1) }), async ({ id, versionId }) => {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const version = await prisma.documentVersion.findFirst({
     where: { id: versionId, document: { applicationId: id } },
     select: { units: true, document: { select: { kind: true } } },
@@ -760,6 +771,7 @@ export const loadVersion = action(z.object({ id: z.string().min(1), versionId: z
  * or null when it's the version there now and `same` says to skip it.
  */
 async function bringBack(id: string, versionId: string, { same = "refuse" }: { same?: "refuse" | "skip" } = {}): Promise<DocumentKind | null> {
+  if (!(await prisma.application.count({ where: { id } }))) throw new ActionError(GONE);
   const version = await prisma.documentVersion.findFirst({
     where: { id: versionId, document: { applicationId: id } },
     select: { units: true, createdAt: true, document: { select: { id: true, kind: true } } },

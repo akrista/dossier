@@ -3,16 +3,32 @@ import "server-only";
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { currentUserId, isStrictTenantMode } from "@/lib/auth/user-context";
 import { buildExport } from "@/lib/data-export";
 import { env } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
 
-// Backups (E10-6, E10-7): exports written to DOSSIER_DATA_DIR/backups. They
-// never hold the API key in plain text.
+// Backups (E10-6, E10-7): per-user exports written to DOSSIER_DATA_DIR/backups/<userId>.
+// They never hold the API key in plain text.
 
 export type BackupReason = "before-import" | "nightly";
 
-export const backupsDir = () => path.join(env.DOSSIER_DATA_DIR, "backups");
+function safeUserSegment(userId: string): string {
+  if (!userId) {
+    if (isStrictTenantMode()) throw new Error("Refusing backup path access without an authenticated userId.");
+    return "";
+  }
+  const clean = userId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!clean) throw new Error("Invalid userId for backup directory.");
+  return clean;
+}
+
+export const backupsRootDir = () => path.join(env.DOSSIER_DATA_DIR, "backups");
+
+export const backupsDir = (userId = currentUserId()): string => {
+  const segment = safeUserSegment(userId);
+  return segment ? path.join(backupsRootDir(), segment) : backupsRootDir();
+};
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
@@ -23,23 +39,50 @@ function backupFileName(reason: BackupReason, now: Date): string {
   return `dossier-backup-${reason}-${day}-${time}.json`;
 }
 
-/** Writes an export of everything to the backups folder; returns the file's name. */
-export async function writeBackup(reason: BackupReason, now = new Date()): Promise<string> {
+/** Writes an export of the active user's data to their backups folder; returns the file's name. */
+export async function writeBackup(reason: BackupReason, now = new Date(), userId = currentUserId()): Promise<string> {
+  const dir = backupsDir(userId);
   const data = await buildExport(prisma, { now });
-  await mkdir(backupsDir(), { recursive: true });
+  await mkdir(dir, { recursive: true });
   const name = backupFileName(reason, now);
-  await writeFile(path.join(backupsDir(), name), JSON.stringify(data, null, 2));
+  await writeFile(path.join(dir, name), JSON.stringify(data, null, 2));
   return name;
 }
 
-/** The backup files, newest first. */
-export async function listBackups(): Promise<{ name: string; modified: Date }[]> {
-  const names = (await readdir(backupsDir()).catch(() => [])).filter((name) => /^dossier-backup-.*\.json$/.test(name));
-  const files = await Promise.all(names.map(async (name) => ({ name, modified: (await stat(path.join(backupsDir(), name))).mtime })));
+/** The backup files for `userId`, newest first. */
+export async function listBackups(userId = currentUserId()): Promise<{ name: string; modified: Date }[]> {
+  const dir = backupsDir(userId);
+  const names = (await readdir(dir).catch(() => [])).filter((name) => /^dossier-backup-.*\.json$/.test(name));
+  const files = await Promise.all(names.map(async (name) => ({ name, modified: (await stat(path.join(dir, name))).mtime })));
   return files.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 }
 
-/** Deletes every backup file (Delete everything, E10-8). */
-export async function deleteAllBackups(): Promise<void> {
-  await rm(backupsDir(), { recursive: true, force: true });
+/** Lists nightly backup files across the root and all per-user backup directories, newest first. */
+export async function listAllNightlyBackups(): Promise<{ filePath: string; name: string; modified: Date }[]> {
+  const root = backupsRootDir();
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const results: { filePath: string; name: string; modified: Date }[] = [];
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.startsWith("dossier-backup-nightly-") && entry.name.endsWith(".json")) {
+      const filePath = path.join(root, entry.name);
+      const info = await stat(filePath).catch(() => null);
+      if (info) results.push({ filePath, name: entry.name, modified: info.mtime });
+    } else if (entry.isDirectory()) {
+      const subDir = path.join(root, entry.name);
+      const subFiles = (await readdir(subDir).catch(() => [])).filter(
+        (name) => name.startsWith("dossier-backup-nightly-") && name.endsWith(".json"),
+      );
+      for (const name of subFiles) {
+        const filePath = path.join(subDir, name);
+        const info = await stat(filePath).catch(() => null);
+        if (info) results.push({ filePath, name, modified: info.mtime });
+      }
+    }
+  }
+  return results.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+}
+
+/** Deletes every backup file belonging to `userId` (Delete everything, E10-8, or deleteUser). */
+export async function deleteAllBackups(userId = currentUserId()): Promise<void> {
+  await rm(backupsDir(userId), { recursive: true, force: true });
 }

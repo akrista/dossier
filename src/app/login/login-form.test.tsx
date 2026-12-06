@@ -4,13 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { toastResult } from "@/components/toast";
 
-import { signIn } from "./actions";
+import { requestPasswordReset, signIn } from "./actions";
 import { LoginForm } from "./login-form";
 import { loginMessages } from "./messages";
 
 const replace = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
-vi.mock("./actions", () => ({ signIn: vi.fn(), signInWithForm: vi.fn() }));
+vi.mock("./actions", () => ({ signIn: vi.fn(), signInWithForm: vi.fn(), requestPasswordReset: vi.fn() }));
 vi.mock("@/components/toast", () => ({ toastResult: vi.fn() }));
 
 describe("LoginForm", () => {
@@ -105,5 +105,22 @@ describe("LoginForm", () => {
       remember: false,
       next: undefined,
     });
+  });
+
+  it("offers Forgot password? when canResetByEmail is true and submits requestPasswordReset", async () => {
+    const user = userEvent.setup();
+    vi.mocked(requestPasswordReset).mockResolvedValue({
+      ok: true,
+      data: { message: "If an active account matches that email address, a one-time password reset link is on its way." },
+    });
+    render(<LoginForm canResetByEmail />);
+
+    await user.type(screen.getByLabelText("Email or username"), "carlos@example.com");
+    await user.click(screen.getByRole("button", { name: "Forgot password?" }));
+    expect(screen.getByLabelText("Email address")).toHaveValue("carlos@example.com");
+
+    await user.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(requestPasswordReset).toHaveBeenCalledWith({ email: "carlos@example.com" });
+    expect(await screen.findByRole("status")).toHaveTextContent("one-time password reset link");
   });
 });

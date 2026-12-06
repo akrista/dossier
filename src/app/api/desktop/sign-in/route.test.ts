@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const config = vi.hoisted(() => ({ DOSSIER_DESKTOP_TOKEN: undefined as string | undefined }));
 vi.mock("@/lib/env", () => ({ env: config }));
+const bootstrap = vi.hoisted(() => ({
+  resolveDesktopAdmin: vi.fn(async () => ({ userId: "admin-1", role: "ADMIN" as const, passwordHash: "hash-1" })),
+}));
+vi.mock("@/lib/auth/bootstrap", () => bootstrap);
 const session = vi.hoisted(() => ({ startSession: vi.fn(async () => {}) }));
 vi.mock("@/lib/auth/session", () => session);
 
@@ -20,7 +24,12 @@ describe("GET /api/desktop/sign-in", () => {
     const response = await GET(asked("launch-token"));
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/");
-    expect(session.startSession).toHaveBeenCalledWith({ persistent: true });
+    expect(session.startSession).toHaveBeenCalledWith({
+      persistent: true,
+      userId: "admin-1",
+      role: "ADMIN",
+      passwordHash: "hash-1",
+    });
   });
 
   it("doesn't exist for any other token, or without one", async () => {

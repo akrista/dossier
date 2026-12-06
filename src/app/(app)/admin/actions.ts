@@ -3,16 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
+import { AiProvider, JobStatus, KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { ActionError, adminAction } from "@/lib/action";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
 import { createInviteToken } from "@/lib/auth/invite";
+import { sendInviteEmail } from "@/lib/auth/invite-email";
 import { hashPassword } from "@/lib/auth/password-hash";
 import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { deleteAllBackups } from "@/lib/backups";
 import { disconnectGoogle } from "@/lib/google/account";
 import { JOB_SOURCES, JSEARCH_HOSTS } from "@/lib/job-search/search";
+import { cancelJob } from "@/lib/jobs/runner";
+import { deleteAllDownloads } from "@/lib/jobs/zip-pdfs";
+import { evictUserInstalledPortals } from "@/lib/portals/installed";
 import { prisma } from "@/lib/prisma";
-import { applySecretChange, JOB_SOURCE_KEY } from "@/lib/secrets";
+import { SCORERS } from "@/lib/scoring/scorers";
+import { applySecretChange, DECISIONS_KEY, JOB_SOURCE_KEY, OPENROUTER_SCORING_KEY, TYPESAFE_KEY } from "@/lib/secrets";
 import { loadGlobalSettings, loadUserSettings, saveGlobalSettings, saveUserSettings } from "@/lib/settings-data";
 
 async function countActiveAdmins(excludeUserId?: string): Promise<number> {
@@ -64,10 +70,22 @@ export const createUser = adminAction(
       }),
     );
 
+    const invitePath = invite ? `/login/invite?token=${invite.token}` : null;
+    const emailDelivery =
+      invitePath && invite
+        ? await sendInviteEmail({
+            to: created.email,
+            name: created.name,
+            invitePath,
+            expiresAt: invite.expiresAt,
+          })
+        : undefined;
+
     revalidatePath("/admin");
     return {
       userId: created.id,
-      invitePath: invite ? `/login/invite?token=${invite.token}` : null,
+      invitePath,
+      ...(emailDelivery ? { emailSent: emailDelivery.sent, emailError: emailDelivery.sent ? null : (emailDelivery.error ?? null) } : {}),
     };
   },
 );
@@ -165,9 +183,21 @@ export const resetUserCredentials = adminAction(
       }),
     );
 
+    const invitePath = invite ? `/login/invite?token=${invite.token}` : null;
+    const emailDelivery =
+      invitePath && invite
+        ? await sendInviteEmail({
+            to: target.email,
+            name: target.name,
+            invitePath,
+            expiresAt: invite.expiresAt,
+          })
+        : undefined;
+
     revalidatePath("/admin");
     return {
-      invitePath: invite ? `/login/invite?token=${invite.token}` : null,
+      invitePath,
+      ...(emailDelivery ? { emailSent: emailDelivery.sent, emailError: emailDelivery.sent ? null : (emailDelivery.error ?? null) } : {}),
     };
   },
 );
@@ -191,7 +221,14 @@ export const deleteUser = adminAction(
       }
     }
 
-    await runWithUserId(userId, () => disconnectGoogle().catch(() => {}));
+    await runWithUserId(userId, async () => {
+      const unfinished = await prisma.job.findMany({
+        where: { status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] } },
+        select: { id: true },
+      });
+      for (const job of unfinished) await cancelJob(job.id);
+      await disconnectGoogle().catch(() => {});
+    });
 
     await runUnscoped(() =>
       prisma.$transaction(async (tx) => {
@@ -228,6 +265,9 @@ export const deleteUser = adminAction(
       }),
     );
 
+    evictUserInstalledPortals(userId);
+    await Promise.all([deleteAllBackups(userId), deleteAllDownloads(userId)]);
+
     revalidatePath("/admin");
     return null;
   },
@@ -260,8 +300,28 @@ export const setUserApiKeys = adminAction(
         z.object({ action: z.literal("clear") }),
       ])
       .optional(),
+    scorer: z.enum(SCORERS).nullable().optional(),
+    openrouterScoringModel: z.string().trim().max(200).optional(),
+    typesafeKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
+    decisionsKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
+    openrouterScoringKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
   }),
-  async ({ userId, aiProvider, aiKey, jsearchKey, adzunaAppId, adzunaKey }) => {
+  async ({ userId, aiProvider, aiKey, jsearchKey, adzunaAppId, adzunaKey, scorer, openrouterScoringModel, typesafeKey, decisionsKey, openrouterScoringKey }) => {
     const target = await runUnscoped(() => prisma.user.findUnique({ where: { id: userId } }));
     if (!target) throw new ActionError("User not found.");
 
@@ -298,6 +358,17 @@ export const setUserApiKeys = adminAction(
       ...(nextAdzunaEnc !== undefined ? { adzunaKeyEnc: nextAdzunaEnc } : {}),
       ...(nextJsearchEnc !== undefined || nextAdzunaEnc !== undefined ? { portalKeysEnc: nextPortalKeys } : {}),
       ...(nextPortals ? { portals: nextPortals } : {}),
+      ...(scorer !== undefined ? { scorer } : {}),
+      ...(openrouterScoringModel !== undefined ? { openrouterScoringModel: openrouterScoringModel || null } : {}),
+      ...(typesafeKey !== undefined
+        ? { typesafeKeyEnc: applySecretChange(TYPESAFE_KEY, current.typesafeKeyEnc, typesafeKey) }
+        : {}),
+      ...(decisionsKey !== undefined
+        ? { decisionsKeyEnc: applySecretChange(DECISIONS_KEY, current.decisionsKeyEnc, decisionsKey) }
+        : {}),
+      ...(openrouterScoringKey !== undefined
+        ? { openrouterScoringKeyEnc: applySecretChange(OPENROUTER_SCORING_KEY, current.openrouterScoringKeyEnc, openrouterScoringKey) }
+        : {}),
     });
 
     revalidatePath("/admin");
@@ -331,6 +402,26 @@ export const saveGlobalKeySettings = adminAction(
       .optional(),
     adzunaAppId: z.string().trim().max(200).optional(),
     adzunaKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
+    scorer: z.enum(SCORERS).nullable().optional(),
+    openrouterScoringModel: z.string().trim().max(200).optional(),
+    typesafeKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
+    decisionsKey: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
+        z.object({ action: z.literal("clear") }),
+      ])
+      .optional(),
+    openrouterScoringKey: z
       .discriminatedUnion("action", [
         z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }),
         z.object({ action: z.literal("clear") }),
@@ -381,6 +472,17 @@ export const saveGlobalKeySettings = adminAction(
       ...(nextAdzunaEnc !== undefined ? { adzunaKeyEnc: nextAdzunaEnc } : {}),
       ...(nextJsearchEnc !== undefined || nextAdzunaEnc !== undefined ? { portalKeysEnc: nextPortalKeys } : {}),
       ...(nextPortals ? { portals: nextPortals } : {}),
+      ...(input.scorer !== undefined ? { scorer: input.scorer } : {}),
+      ...(input.openrouterScoringModel !== undefined ? { openrouterScoringModel: input.openrouterScoringModel || null } : {}),
+      ...(input.typesafeKey !== undefined
+        ? { typesafeKeyEnc: applySecretChange(TYPESAFE_KEY, current.typesafeKeyEnc, input.typesafeKey) }
+        : {}),
+      ...(input.decisionsKey !== undefined
+        ? { decisionsKeyEnc: applySecretChange(DECISIONS_KEY, current.decisionsKeyEnc, input.decisionsKey) }
+        : {}),
+      ...(input.openrouterScoringKey !== undefined
+        ? { openrouterScoringKeyEnc: applySecretChange(OPENROUTER_SCORING_KEY, current.openrouterScoringKeyEnc, input.openrouterScoringKey) }
+        : {}),
     });
 
     revalidatePath("/admin");

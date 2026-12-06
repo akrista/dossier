@@ -1,7 +1,10 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 import { Client } from "pg";
 
+import { currentUserId } from "@/lib/auth/user-context";
 import { isSqliteUrl, usesSqlite } from "@/lib/database";
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
@@ -9,13 +12,22 @@ import { prisma } from "@/lib/prisma";
 
 export const AGENT_SCAN_LOCK_ID = 621746003;
 
+/** Deterministic positive 31-bit advisory lock ID per user so one user's scan never blocks another's. */
+export function agentScanLockIdFor(userId = currentUserId()): number {
+  if (!userId) return AGENT_SCAN_LOCK_ID;
+  const hash = createHash("sha256").update(`agent-scan:${userId}`).digest();
+  return (hash.readUInt32BE(0) & 0x7fffffff) || 1;
+}
+
 /** Read-only screen status. Never acquire the execution lock just to render:
  * a Server Action refresh can race the scan job it has just queued. */
 export async function isAgentScanRunning(): Promise<boolean> {
-  if (usesSqlite()) return globalForScan.agentScanRunning === true;
+  const uid = currentUserId();
+  if (usesSqlite()) return scanSet().has(uid);
+  const lockId = agentScanLockIdFor(uid);
   const [row] = await prisma.$queryRaw<{ running: boolean }[]>`SELECT EXISTS (
     SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0
-    AND objid = ${AGENT_SCAN_LOCK_ID}::oid AND objsubid = 1 AND granted
+    AND objid = ${lockId}::oid AND objsubid = 1 AND granted
     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
   ) AS running`;
   return row.running;
@@ -28,13 +40,15 @@ export async function isAgentScanRunning(): Promise<boolean> {
  * This serializes scans only, not imports/wipes or independent draft jobs.
  */
 export async function withAgentScanLock<T>(work: (signal: AbortSignal) => Promise<T>, connectionString = env.DATABASE_URL): Promise<T | null> {
-  if (isSqliteUrl(connectionString)) return withProcessScanLock(work);
+  const uid = currentUserId();
+  if (isSqliteUrl(connectionString)) return withProcessScanLock(uid, work);
+  const lockId = agentScanLockIdFor(uid);
   const client = new Client({ connectionString });
   const controller = new AbortController();
   client.on("error", () => controller.abort());
   try {
     await client.connect();
-    const result = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1::bigint) AS locked", [AGENT_SCAN_LOCK_ID]);
+    const result = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1::bigint) AS locked", [lockId]);
     if (!result.rows[0].locked) return null;
     // Closing this dedicated connection in finally releases the session lock.
     return await work(controller.signal);
@@ -46,15 +60,17 @@ export async function withAgentScanLock<T>(work: (signal: AbortSignal) => Promis
 }
 
 // On SQLite, Dossier is one process on one file (the desktop app, or one
-// container), so the scan lock is held in that process.
-const globalForScan = globalThis as unknown as { agentScanRunning?: boolean };
+// container), so the scan lock is held per user in that process.
+const globalForScan = globalThis as unknown as { agentScanRunningUsers?: Set<string> };
+const scanSet = () => (globalForScan.agentScanRunningUsers ??= new Set());
 
-async function withProcessScanLock<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
-  if (globalForScan.agentScanRunning) return null;
-  globalForScan.agentScanRunning = true;
+async function withProcessScanLock<T>(uid: string, work: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+  const active = scanSet();
+  if (active.has(uid)) return null;
+  active.add(uid);
   try {
     return await work(new AbortController().signal);
   } finally {
-    globalForScan.agentScanRunning = false;
+    active.delete(uid);
   }
 }

@@ -1,8 +1,12 @@
 import "server-only";
 
-import { AiProvider, KeyPreference } from "@/generated/prisma/enums";
-import { getUserContext } from "@/lib/auth/user-context";
+import { isIP, type LookupFunction } from "node:net";
+
+import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
+import { getUserContext, isStrictTenantMode } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
+import { guardedLookup, isPublicAddress } from "@/lib/posting-fetch";
+import { isPrivateHost } from "@/lib/private-host";
 import { loadGlobalSettings, loadSettings } from "@/lib/settings-data";
 
 import { API_KEY_UNREADABLE, ApiKeyUnreadable, apiKeyState, decryptApiKey } from "./api-key";
@@ -19,6 +23,8 @@ export type AiConfig = {
   /** Why the saved key can't be used, e.g. DOSSIER_SECRET changed. */
   apiKeyProblem: string | null;
   timeoutMs: number;
+  /** True when the provider and server address come from administrator-managed global settings. */
+  fromGlobal?: boolean;
 };
 
 const PROVIDER_DEFAULTS: Record<AiProvider, { baseUrl: string; model: string | null; timeoutSeconds: number }> = {
@@ -102,6 +108,72 @@ export function sameServer(provider: AiProvider, a: string | null | undefined, b
   return left !== null && left === origin(b);
 }
 
+const BUILT_IN_HOSTED_BASE_URLS = new Set([
+  PROVIDER_DEFAULTS[AiProvider.OPENAI].baseUrl,
+  PROVIDER_DEFAULTS[AiProvider.ANTHROPIC].baseUrl,
+  PROVIDER_DEFAULTS[AiProvider.MISTRAL].baseUrl,
+]);
+
+/** Whether the active caller is a non-administrator tenant who cannot access host-local AI servers or private networks. */
+export function isNonAdminAiCaller(): boolean {
+  const ctx = getUserContext();
+  if (ctx.userId) return ctx.role !== UserRole.ADMIN;
+  return isStrictTenantMode() && ctx.role !== UserRole.ADMIN;
+}
+
+/**
+ * Synchronous SSRF and role check for non-admin AI provider and `baseUrl` choices.
+ * Returns a user-facing error message when rejected, or `null` when allowed.
+ */
+export function nonAdminAiTargetProblem(provider: AiProvider, baseUrl: string | null | undefined): string | null {
+  if (provider === AiProvider.LOCAL || provider === AiProvider.LMSTUDIO) {
+    return "Local AI servers (Ollama and LM Studio) can only be configured by an administrator.";
+  }
+  const effectiveUrl = baseUrl?.trim() || PROVIDER_DEFAULTS[provider].baseUrl;
+  const parsed = URL.canParse(effectiveUrl) ? new URL(effectiveUrl) : null;
+  if (!parsed || parsed.protocol !== "https:") {
+    return "Custom AI server URLs for standard users must start with https:// and point to a public internet host.";
+  }
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(bareHost)) {
+    if (!isPublicAddress(bareHost)) {
+      return "Custom AI server URLs cannot point to local, private, or internal network addresses.";
+    }
+    return null;
+  }
+  if (isPrivateHost(parsed.hostname)) {
+    return "Custom AI server URLs cannot point to local, private, or internal network addresses.";
+  }
+  return null;
+}
+
+/**
+ * Verifies both static URL rules and DNS resolution (`guardedLookup`) for non-admin AI `baseUrl`s
+ * so DNS rebinding or private internal hostnames cannot reach loopback, RFC1918, or metadata IPs.
+ */
+export async function verifyNonAdminAiTarget(
+  provider: AiProvider,
+  baseUrl: string | null | undefined,
+  lookupImpl: LookupFunction = guardedLookup,
+): Promise<string | null> {
+  const syncProblem = nonAdminAiTargetProblem(provider, baseUrl);
+  if (syncProblem) return syncProblem;
+  const effectiveUrl = baseUrl?.trim() || PROVIDER_DEFAULTS[provider].baseUrl;
+  if (BUILT_IN_HOSTED_BASE_URLS.has(effectiveUrl)) return null;
+  const parsed = new URL(effectiveUrl);
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(bareHost)) return null;
+  const privateDns = await new Promise<boolean>((resolve) => {
+    lookupImpl(parsed.hostname, { all: true }, (err) => {
+      resolve(Boolean(err && (err as NodeJS.ErrnoException).code === "EPRIVATE"));
+    });
+  });
+  if (privateDns) {
+    return "Custom AI server URLs cannot point to local, private, or internal network addresses.";
+  }
+  return null;
+}
+
 /**
  * Resolves an ordered `[primary, secondary]` AI configuration chain for a user,
  * honoring `allowGlobalKeys` and `keyPreference` (`USER_FIRST` vs `GLOBAL_FIRST`).
@@ -113,19 +185,25 @@ export function resolveAiConfigChain(
   options: {
     allowGlobalKeys?: boolean;
     keyPreference?: KeyPreference | null;
+    isAdmin?: boolean;
     secret?: string;
   } = {},
 ): AiConfig[] {
   const allowGlobalKeys = options.allowGlobalKeys ?? true;
+  const isAdmin = options.isAdmin ?? true;
   const preference = options.keyPreference ?? globalSettings?.keyPreference ?? KeyPreference.USER_FIRST;
   const noKeyEnv: AiEnv = { DOSSIER_AI_TIMEOUT_SECONDS: source.DOSSIER_AI_TIMEOUT_SECONDS };
 
   // When global keys are forbidden for this user, only their own saved settings apply.
   if (!allowGlobalKeys) {
-    return [resolveAiConfig(userSettings, noKeyEnv, options.secret)];
+    const effectiveUser =
+      !isAdmin && !userSettings?.provider
+        ? { ...(userSettings ?? { baseUrl: null, model: null, apiKeyEnc: null }), provider: AiProvider.OPENAI }
+        : userSettings;
+    return [resolveAiConfig(effectiveUser, noKeyEnv, options.secret)];
   }
 
-  const globalConfig = resolveAiConfig(globalSettings, source, options.secret);
+  const globalConfig: AiConfig = { ...resolveAiConfig(globalSettings, source, options.secret), fromGlobal: true };
   const hasGlobalCandidate = Boolean(
     globalSettings?.provider ||
       source.DOSSIER_AI_PROVIDER ||
@@ -173,11 +251,11 @@ export function resolveAiConfigChain(
       apiKeyEnc: sameGlobalServer ? globalSettings.apiKeyEnc : null,
       aiTimeoutSeconds: userSettings.aiTimeoutSeconds ?? globalSettings?.aiTimeoutSeconds ?? null,
     };
-    return [resolveAiConfig(mergedSaved, source, options.secret)];
+    return [{ ...resolveAiConfig(mergedSaved, source, options.secret), fromGlobal: !userSettings.baseUrl && sameGlobalServer }];
   }
 
   if (userSettings?.aiTimeoutSeconds !== undefined && userSettings.aiTimeoutSeconds !== null) {
-    return [resolveAiConfig({ ...(globalSettings ?? { provider: null, baseUrl: null, model: null, apiKeyEnc: null }), aiTimeoutSeconds: userSettings.aiTimeoutSeconds }, source, options.secret)];
+    return [{ ...resolveAiConfig({ ...(globalSettings ?? { provider: null, baseUrl: null, model: null, apiKeyEnc: null }), aiTimeoutSeconds: userSettings.aiTimeoutSeconds }, source, options.secret), fromGlobal: true }];
   }
 
   return [globalConfig];
@@ -202,6 +280,7 @@ export async function loadAiConfigChain(): Promise<AiConfig[]> {
   return resolveAiConfigChain(userSettings, globalSettings, env, {
     allowGlobalKeys: ctx.allowGlobalKeys,
     keyPreference: ctx.keyPreference,
+    isAdmin: ctx.role === UserRole.ADMIN,
   });
 }
 

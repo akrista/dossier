@@ -12,7 +12,7 @@ import { passwordMatches, startSession } from "@/lib/auth/session";
 import { getUserContext, runUnscoped } from "@/lib/auth/user-context";
 import { AiError, createProvider } from "@/lib/ai";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
-import { keyEnding, keyStateOf, loadAiConfig, loadAiSettingsView, resolveAiConfig, sameServer } from "@/lib/ai/config";
+import { isNonAdminAiCaller, keyEnding, keyStateOf, loadAiConfig, loadAiSettingsView, resolveAiConfig, sameServer, verifyNonAdminAiTarget } from "@/lib/ai/config";
 import { AI_TIMEOUT_LIMITS, type KeyState } from "@/lib/ai/provider-options";
 import { DOCUMENT_LANGUAGES } from "@/lib/document-language";
 import { deleteAllBackups } from "@/lib/backups";
@@ -72,6 +72,10 @@ export const saveAiProvider = action(
     model: z.string().trim().max(200),
   }),
   async ({ provider, baseUrl, model }) => {
+    if (isNonAdminAiCaller()) {
+      const problem = await verifyNonAdminAiTarget(provider, baseUrl);
+      if (problem) throw new ActionError(problem);
+    }
     const current = await loadSettings();
     const keepsKey = current.provider === provider && sameServer(provider, current.baseUrl, baseUrl);
     await saveSettings({
@@ -95,6 +99,9 @@ export const saveApiKey = action(
     ]),
   }),
   async ({ provider, change }) => {
+    if (isNonAdminAiCaller() && (provider === AiProvider.LOCAL || provider === AiProvider.LMSTUDIO)) {
+      throw new ActionError("Local AI servers (Ollama and LM Studio) can only be configured by an administrator.");
+    }
     const current = await loadSettings();
     await saveSettings({
       apiKeyEnc: applyApiKeyChange(current.apiKeyEnc, change),
@@ -121,7 +128,12 @@ export const saveAiTimeout = action(
 /** The models the saved server offers, for the model select. */
 export const listAiModels = action(z.object({}), async () => {
   try {
-    const provider = createProvider(await loadAiConfig());
+    const config = await loadAiConfig();
+    if (isNonAdminAiCaller() && !config.fromGlobal) {
+      const problem = await verifyNonAdminAiTarget(config.provider, config.baseUrl);
+      if (problem) throw AiError.config(problem);
+    }
+    const provider = createProvider(config);
     return { models: await provider.listModels(AbortSignal.timeout(15_000)), problem: null };
   } catch (error) {
     if (error instanceof AiError) return { models: [], problem: error.message };
@@ -143,6 +155,10 @@ export const testAiConnection = action(z.object({}), async () => {
   const tested = { at: new Date().toISOString(), provider: chosen, baseUrl, model: chosenModel };
   try {
     const config = await loadAiConfig();
+    if (isNonAdminAiCaller() && !config.fromGlobal) {
+      const problem = await verifyNonAdminAiTarget(config.provider, config.baseUrl);
+      if (problem) throw AiError.config(problem);
+    }
     const provider = createProvider({ ...config, timeoutMs: Math.min(config.timeoutMs, TEST_TIMEOUT_MS) });
     const { model, latencyMs } = await provider.test();
     const seconds = Math.round(latencyMs / 100) / 10;
@@ -413,10 +429,11 @@ export const updateSettings = action(
   }),
   async (changes) => {
     const ctx = getUserContext();
-    const { nightlyBackup, updateCheck, ...userChanges } = changes;
-    if (nightlyBackup !== undefined || updateCheck !== undefined) {
-      if ((ctx.role ?? "ADMIN") !== "ADMIN") throw new ActionError(messages.forbidden);
-      await saveGlobalSettings({ nightlyBackup, updateCheck });
+    const { nightlyBackup, updateCheck, jobRetentionHours, ...userChanges } = changes;
+    if (nightlyBackup !== undefined || updateCheck !== undefined || jobRetentionHours !== undefined) {
+      const isAdmin = ctx.role === "ADMIN";
+      if (!isAdmin) throw new ActionError(messages.forbidden);
+      await saveGlobalSettings({ nightlyBackup, updateCheck, jobRetentionHours });
     }
     await saveSettings(userChanges);
     return null;
@@ -502,10 +519,7 @@ export const deleteEverything = action(z.object({ confirm: z.literal("DELETE") }
   await seedBuiltIns(prisma);
   await firstProfileId();
   await loadInstalledPortals();
-  const ctx = getUserContext();
-  if ((ctx.role ?? "ADMIN") === "ADMIN") {
-    await Promise.all([deleteAllBackups(), deleteAllDownloads()]);
-  }
+  await Promise.all([deleteAllBackups(), deleteAllDownloads()]);
 
   revalidatePath("/", "layout");
   redirect("/");

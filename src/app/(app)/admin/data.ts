@@ -10,6 +10,8 @@ import { portalSetup, resolveJobSearchConfig } from "@/lib/job-search/config";
 import { JOB_SOURCES, type JSearchHost } from "@/lib/job-search/search";
 import type { JobKeyState } from "@/lib/job-search/sources";
 import { prisma } from "@/lib/prisma";
+import { resolveScoringConfig, scoringView } from "@/lib/scoring/config";
+import type { ScoringView } from "@/lib/scoring/scorers";
 import { decryptSecret, JOB_SOURCE_KEY, SecretUnreadable } from "@/lib/secrets";
 import { loadGlobalSettings, loadUserSettings } from "@/lib/settings-data";
 
@@ -45,6 +47,7 @@ export type AdminGlobalSettingsSummary = {
   keyPreference: KeyPreference;
   ai: Pick<AiSettingsView, "provider" | "baseUrl" | "model" | "keyState">;
   jobSearch: AdminJobSearchSummary;
+  scoring?: ScoringView;
 };
 
 function jobKeyStateOf(stored: string | null): JobKeyState {
@@ -112,6 +115,7 @@ export async function loadAdminDashboardData(): Promise<{
   const globalSaved = await loadGlobalSettings();
   const resolvedGlobalAi = resolveAiConfig(globalSaved, env);
   const resolvedGlobalJobs = resolveJobSearchConfig(globalSaved, env);
+  const resolvedGlobalScoring = resolveScoringConfig(globalSaved, env);
   const jsearchPortal = portalSetup(resolvedGlobalJobs, "JSEARCH")!;
   const adzunaPortal = portalSetup(resolvedGlobalJobs, "ADZUNA")!;
   const baPortal = portalSetup(resolvedGlobalJobs, "ARBEITSAGENTUR")!;
@@ -146,6 +150,7 @@ export async function loadAdminDashboardData(): Promise<{
         },
         freehire: { host: new URL(resolvedGlobalJobs.freehire.url).host },
       },
+      scoring: scoringView(resolvedGlobalScoring),
     },
   };
 }

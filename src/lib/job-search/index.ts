@@ -72,7 +72,8 @@ export async function postingDetails(
   context: RequestContext = {},
 ): Promise<string | null> {
   if (posting.complete) return posting.description;
-  const key = `details:${postingKey(posting)}`;
+  const fieldsDigest = createHash("sha256").update(JSON.stringify(credentials)).digest("hex").slice(0, 16);
+  const key = `details:${source}@${portalVersion(source)}:${fieldsDigest}:${postingKey(posting)}`;
   const hit = cached<string>(key);
   if (hit) return hit;
   const text = await logged(() => adapterFor(source).details(posting, credentials, context));

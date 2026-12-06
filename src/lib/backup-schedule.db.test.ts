@@ -121,4 +121,33 @@ describe("nightly backups (E10-7)", () => {
     await runNightlyBackup();
     expect((await loadSettings()).backupProblem).toBeNull();
   });
+
+  it("writes isolated per-user backups under backups/<userId> when User rows exist", async () => {
+    const { runUnscoped, runWithUserId } = await import("@/lib/auth/user-context");
+    await runUnscoped(async () => {
+      await prisma().user.create({ data: { id: "alice", email: "alice@example.com", role: "ADMIN", allowGlobalKeys: true } });
+      await prisma().user.create({ data: { id: "bob", email: "bob@example.com", role: "USER", allowGlobalKeys: false } });
+    });
+    await runWithUserId("alice", async () => {
+      await prisma().profile.create({ data: { name: "Alice Profile" } });
+      await prisma().application.create({ data: { company: "AliceCorp" } });
+    });
+    await runWithUserId("bob", async () => {
+      await prisma().profile.create({ data: { name: "Bob Profile" } });
+      await prisma().application.create({ data: { company: "BobCorp" } });
+    });
+
+    const now = new Date(2026, 8, 28, 3, 0);
+    expect(await runNightlyBackup(now)).toBe("written");
+
+    const aliceFiles = await readdir(path.join(dataDir.path, "backups", "alice"));
+    const bobFiles = await readdir(path.join(dataDir.path, "backups", "bob"));
+    expect(aliceFiles).toEqual(["dossier-backup-nightly-2026-09-28-030000.json"]);
+    expect(bobFiles).toEqual(["dossier-backup-nightly-2026-09-28-030000.json"]);
+
+    const aliceExport = parseExport(await readFile(path.join(dataDir.path, "backups", "alice", aliceFiles[0]), "utf8"));
+    const bobExport = parseExport(await readFile(path.join(dataDir.path, "backups", "bob", bobFiles[0]), "utf8"));
+    expect(aliceExport.ok && aliceExport.data.applications.map((a) => a.company)).toEqual(["AliceCorp"]);
+    expect(bobExport.ok && bobExport.data.applications.map((a) => a.company)).toEqual(["BobCorp"]);
+  });
 });

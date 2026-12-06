@@ -167,4 +167,16 @@ describe("POST /api/pdf, then GET /api/pdf/{id}", () => {
     expect((await getHeld("/api/pdf/anything")).status).toBe(401);
     expect(renderPdf).not.toHaveBeenCalled();
   });
+
+  it("refuses another user's held PDF download", async () => {
+    vi.mocked(getSession).mockResolvedValue({ persistent: false, issuedAt: new Date(), expiresAt: new Date(), userId: "alice", role: "USER" });
+    const response = await post("?doc=resume&application=app1");
+    const { url } = (await response.json()) as { url: string };
+
+    vi.mocked(getSession).mockResolvedValue({ persistent: false, issuedAt: new Date(), expiresAt: new Date(), userId: "bob", role: "USER" });
+    expect((await getHeld(url)).status).toBe(404);
+
+    vi.mocked(getSession).mockResolvedValue({ persistent: false, issuedAt: new Date(), expiresAt: new Date(), userId: "alice", role: "USER" });
+    expect((await getHeld(url)).status).toBe(200);
+  });
 });

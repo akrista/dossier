@@ -8,6 +8,7 @@ import { zipSync, type Zippable } from "fflate";
 import { z } from "zod";
 
 import { DocumentKind } from "@/generated/prisma/enums";
+import { currentUserId, isStrictTenantMode } from "@/lib/auth/user-context";
 import { env } from "@/lib/env";
 import { resolveFileName } from "@/lib/file-name";
 import { renderPdf } from "@/lib/pdf/render";
@@ -17,8 +18,21 @@ import { loadSettings } from "@/lib/settings-data";
 
 import { defineJob } from "./runner";
 
-/** Where finished zips wait to be downloaded, in DOSSIER_DATA_DIR. */
-export const downloadsDir = () => path.join(env.DOSSIER_DATA_DIR, "downloads");
+function safeDownloadSegment(userId: string): string {
+  if (!userId) {
+    if (isStrictTenantMode()) throw new Error("Refusing downloads path access without an authenticated userId.");
+    return "";
+  }
+  const clean = userId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!clean) throw new Error("Invalid userId for downloads directory.");
+  return clean;
+}
+
+/** Where finished zips wait to be downloaded for `userId`, in DOSSIER_DATA_DIR. */
+export const downloadsDir = (userId = currentUserId()): string => {
+  const segment = safeDownloadSegment(userId);
+  return segment ? path.join(env.DOSSIER_DATA_DIR, "downloads", segment) : path.join(env.DOSSIER_DATA_DIR, "downloads");
+};
 
 /** Zips nobody downloaded are removed after this long. */
 const KEEP_MS = 60 * 60 * 1000;
@@ -42,8 +56,8 @@ function unique(name: string, taken: Set<string>): string {
 }
 
 /** Removes zips nobody downloaded in time; the job sweep calls it too. */
-export async function removeOldZips(now: number): Promise<void> {
-  const dir = downloadsDir();
+export async function removeOldZips(now: number, userId = currentUserId()): Promise<void> {
+  const dir = downloadsDir(userId);
   const names = await readdir(dir).catch(() => []);
   await Promise.all(
     names.map(async (name) => {
@@ -54,9 +68,9 @@ export async function removeOldZips(now: number): Promise<void> {
   );
 }
 
-/** Removes every zip waiting to be downloaded (Delete everything, E10-8). */
-export async function deleteAllDownloads(): Promise<void> {
-  await rm(downloadsDir(), { recursive: true, force: true });
+/** Removes every zip waiting to be downloaded for `userId` (Delete everything, E10-8, or deleteUser). */
+export async function deleteAllDownloads(userId = currentUserId()): Promise<void> {
+  await rm(downloadsDir(userId), { recursive: true, force: true });
 }
 
 /** The documents that are printed: an application's email isn't. */

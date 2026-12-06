@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { buttonClassName } from "@/components/ui/button";
+import { isStrictTenantMode } from "@/lib/auth/user-context";
 import { verifySession } from "@/lib/auth/session";
 import { isAiConfigured, isAiUsable, loadAiConfig, loadAiSettingsView } from "@/lib/ai/config";
 import { enabledPortals, jobSearchView, loadJobSearchConfig } from "@/lib/job-search/config";
@@ -18,7 +19,7 @@ import { providerOption } from "@/lib/ai/provider-options";
 import { env } from "@/lib/env";
 import { redirectUri } from "@/lib/google/oauth";
 import { firstProfileId, loadProfileLevels } from "@/lib/profiles";
-import { loadSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, loadSettings } from "@/lib/settings-data";
 import { googleClientView, googleView, requestOrigin } from "@/lib/settings-views";
 import { aiChoice, choiceOf } from "@/lib/setup/ai-choices";
 import { googleAddressProblem } from "@/lib/setup/google";
@@ -36,8 +37,10 @@ export const metadata: Metadata = { title: "Set up Dossier" };
 /** The setup guide (E21); the step is in `?step=`, else where it was left. */
 export default async function WelcomePage({ searchParams }: PageProps<"/welcome">) {
   // The layout checks too; this is the check next to the data (E11-5).
-  await verifySession();
-  const [{ step: param, google, job }, settings] = await Promise.all([searchParams, loadSettings()]);
+  const session = await verifySession();
+  const isAdmin = isStrictTenantMode() ? session.role === "ADMIN" : (session.role ?? "ADMIN") === "ADMIN";
+  const allowGlobalKeys = session.allowGlobalKeys ?? (isStrictTenantMode() ? false : true);
+  const [{ step: param, google, job }, settings, globalSettings] = await Promise.all([searchParams, loadSettings(), loadGlobalSettings()]);
   const step = setupStepFromParam(param, settings.setupGuide);
 
   if (step === "start") {
@@ -133,7 +136,7 @@ export default async function WelcomePage({ searchParams }: PageProps<"/welcome"
             name: choice ? aiChoice(choice).name : providerOption(view.provider).name,
             model: view.model,
             choice,
-            fromEnv: !settings.provider && Boolean(env.DOSSIER_AI_PROVIDER),
+            fromEnv: allowGlobalKeys && !settings.provider && Boolean(env.DOSSIER_AI_PROVIDER),
           }}
         />
       </SetupFrame>
@@ -189,6 +192,7 @@ export default async function WelcomePage({ searchParams }: PageProps<"/welcome"
           redirectUri={uri}
           addressProblem={googleAddressProblem(uri)}
           outcome={typeof google === "string" ? google : null}
+          isAdmin={isAdmin}
         />
       </SetupFrame>
     );
@@ -212,7 +216,7 @@ export default async function WelcomePage({ searchParams }: PageProps<"/welcome"
         aiReady={aiReady}
         provider={ai.provider}
         initialJobId={typeof job === "string" ? job : null}
-        keptFor={jobRetentionLabel(settings.jobRetentionHours)}
+        keptFor={jobRetentionLabel(globalSettings.jobRetentionHours)}
         inGuide
       />
     </SetupFrame>

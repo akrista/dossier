@@ -11,7 +11,7 @@ import { draftReplyJob, replyJobKey } from "@/lib/jobs/draft-reply";
 import { findUnfinishedJobs, startJob } from "@/lib/jobs/runner";
 import { prisma } from "@/lib/prisma";
 import { applySecretChange, GOOGLE_CLIENT_SECRET } from "@/lib/secrets";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, saveGlobalSettings, saveSettings } from "@/lib/settings-data";
 import { statusInfo } from "@/lib/status";
 import { applyStatusChange } from "@/lib/status-changes";
 
@@ -99,9 +99,9 @@ export const saveGoogleClient = adminAction(
       .optional(),
   }),
   async ({ id, secret }) => {
-    const current = await loadSettings();
+    const current = await loadGlobalSettings();
     const before = await loadGoogleClientConfig();
-    await saveSettings({
+    await saveGlobalSettings({
       ...(id === undefined ? {} : { googleClientId: id || null }),
       ...(secret === undefined ? {} : { googleClientSecretEnc: applySecretChange(GOOGLE_CLIENT_SECRET, current.googleClientSecretEnc, secret) }),
     });

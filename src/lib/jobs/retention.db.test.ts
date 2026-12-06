@@ -4,7 +4,8 @@ import path from "node:path";
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveSettings } from "@/lib/settings-data";
+import { runWithUserId, withStrictTenantMode } from "@/lib/auth/user-context";
+import { saveGlobalSettings } from "@/lib/settings-data";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 import { sweepFinishedJobs } from "./retention";
@@ -45,12 +46,12 @@ describe("sweepFinishedJobs", () => {
   });
 
   it("keeps them as long as the setting says", async () => {
-    await saveSettings({ jobRetentionHours: 1 });
+    await saveGlobalSettings({ jobRetentionHours: 1 });
     expect(await sweepFinishedJobs(now)).toBe(3);
     expect(await left()).toEqual(["queued", "running"]);
 
     await prisma().job.create({ data: { id: "week", type: "read-posting", status: "DONE", finishedAt: hoursAgo(100), input: {} } });
-    await saveSettings({ jobRetentionHours: 24 * 7 });
+    await saveGlobalSettings({ jobRetentionHours: 24 * 7 });
     expect(await sweepFinishedJobs(now)).toBe(0);
   });
 
@@ -70,5 +71,32 @@ describe("sweepFinishedJobs", () => {
     await utimes(path.join(downloads, "new.zip"), now, now);
     await sweepFinishedJobs(now);
     expect(await readdir(downloads)).toEqual(["new.zip"]);
+  });
+
+  it("sweeps expired task data and per-user download zips across all tenants in strict mode", async () => {
+    await prisma().user.createMany({
+      data: [
+        { id: "u-1", email: "u1@example.com", passwordHash: "h" },
+        { id: "u-2", email: "u2@example.com", passwordHash: "h" },
+      ],
+    });
+    await runWithUserId("u-1", () =>
+      prisma().job.create({ data: { id: "u1-old", type: "read-posting", status: "DONE", finishedAt: hoursAgo(30), input: {} } }),
+    );
+    await runWithUserId("u-2", () =>
+      prisma().job.create({ data: { id: "u2-fresh", type: "read-posting", status: "DONE", finishedAt: hoursAgo(1), input: {} } }),
+    );
+    const u1Downloads = path.join(dataDir.path, "downloads", "u-1");
+    await mkdir(u1Downloads, { recursive: true });
+    await writeFile(path.join(u1Downloads, "old-u1.zip"), "zip");
+    await utimes(path.join(u1Downloads, "old-u1.zip"), hoursAgo(2), hoursAgo(2));
+
+    await withStrictTenantMode(async () => {
+      // Unscoped timer sweep with userId === "" succeeds in strict mode and cleans all users' expired items:
+      await sweepFinishedJobs(now);
+    });
+    expect(await readdir(u1Downloads)).toEqual([]);
+    expect(await runWithUserId("u-1", () => prisma().job.count())).toBe(0);
+    expect(await runWithUserId("u-2", () => prisma().job.count())).toBe(1);
   });
 });

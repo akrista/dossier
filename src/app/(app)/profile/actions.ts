@@ -277,7 +277,11 @@ export const restoreExperience = action(
 export const setExperienceSkill = action(
   z.object({ experienceId: id, skillId: id, attached: z.boolean() }),
   async ({ experienceId, skillId, attached }) => {
+    const role = await prisma.experience.findUnique({ where: { id: experienceId }, select: { profileId: true } });
+    if (!role) return null;
     if (attached) {
+      const skill = await prisma.skill.findFirst({ where: { id: skillId, profileId: role.profileId }, select: { id: true } });
+      if (!skill) return null;
       await prisma.experienceSkill.upsert({ where: { experienceId_skillId: { experienceId, skillId } }, create: { experienceId, skillId }, update: {} });
     } else {
       await prisma.experienceSkill.deleteMany({ where: { experienceId, skillId } });
@@ -361,7 +365,11 @@ export const restoreProject = action(projectFields.extend({ profileId, skillIds:
 export const setProjectSkill = action(
   z.object({ projectId: id, skillId: id, attached: z.boolean() }),
   async ({ projectId, skillId, attached }) => {
+    const project = await prisma.project.findUnique({ where: { id: projectId }, select: { profileId: true } });
+    if (!project) return null;
     if (attached) {
+      const skill = await prisma.skill.findFirst({ where: { id: skillId, profileId: project.profileId }, select: { id: true } });
+      if (!skill) return null;
       await prisma.projectSkill.upsert({ where: { projectId_skillId: { projectId, skillId } }, create: { projectId, skillId }, update: {} });
     } else {
       await prisma.projectSkill.deleteMany({ where: { projectId, skillId } });

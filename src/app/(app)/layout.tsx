@@ -18,7 +18,9 @@ import { loadProfileName } from "@/lib/profile-data";
 import { loadSidebarProfiles } from "@/lib/profiles";
 import { prisma } from "@/lib/prisma";
 import { repositoryUrlFor, upgradeGuideUrlFor } from "@/lib/releases";
-import { loadSettings } from "@/lib/settings-data";
+import { UserRole } from "@/generated/prisma/enums";
+import { isStrictTenantMode, runWithUserContext, runWithUserId } from "@/lib/auth/user-context";
+import { loadGlobalSettings, loadSettings } from "@/lib/settings-data";
 import { opensSetupGuide, setupInProgress } from "@/lib/setup-guide";
 import {
   APPLICATION_SIDEBAR_COOKIE,
@@ -49,26 +51,42 @@ import { UsagePingDialog } from "./usage-ping-dialog";
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   // Proxy already redirects signed-out visitors; this is the check next to the data.
   const session = await verifySession();
-  const isAdmin = (session.role ?? "ADMIN") === "ADMIN";
+  const isAdmin = isStrictTenantMode() ? session.role === "ADMIN" : (session.role ?? "ADMIN") === "ADMIN";
+  const afterContext = session.userId
+    ? {
+        userId: session.userId,
+        role: session.role ?? UserRole.USER,
+        allowGlobalKeys: session.allowGlobalKeys ?? false,
+        keyPreference: session.keyPreference ?? null,
+      }
+    : null;
   // The day's usage ping and update check, if they haven't run yet: after the page, so they never slow one down.
-  after(notePageLoad);
-  if (isAdmin) after(checkForUpdatesDaily);
+  if (isAdmin) {
+    after(notePageLoad);
+    after(checkForUpdatesDaily);
+  }
   // The browser's zone, for the inbox check, which runs without a request.
   const zone = await userTimeZone();
-  after(() => rememberBrowserTimeZone(zone));
+  if (afterContext || !isStrictTenantMode()) {
+    after(() => (afterContext ? runWithUserContext(afterContext, () => rememberBrowserTimeZone(zone)) : rememberBrowserTimeZone(zone)));
+  }
   // And its address, for the links in notifications (E26-1).
   const origin = await requestOrigin();
-  after(() => rememberOrigin(origin));
+  if (afterContext || !isStrictTenantMode()) {
+    after(() => (afterContext ? runWithUserContext(afterContext, () => rememberOrigin(origin)) : rememberOrigin(origin)));
+  }
 
-  const [name, settings, jar] = await Promise.all([loadProfileName(), loadSettings(), cookies()]);
+  const [name, settings, globalSettings, jar] = await Promise.all([loadProfileName(), loadSettings(), loadGlobalSettings(), cookies()]);
   // A fresh install starts with the setup guide, once (E21).
   if (settings.setupGuide === null && opensSetupGuide({ guide: null, name, applications: await prisma.application.count() })) redirect("/welcome");
   // The backend's notices, if it's time to ask (it costs a page nothing until then).
-  after(() => checkAnnouncementsIfDue(settings));
+  after(() => checkAnnouncementsIfDue(globalSettings));
   // The portal catalog, when a read is due (E23-2): at most once a day.
-  after(readCatalogIfDue);
+  after(() => runWithUserId("", readCatalogIfDue));
   const userName = session.userName?.trim() || name.trim() || session.userEmail?.trim() || "New user";
-  const announcement = announcementsEnabled() ? currentAnnouncement(settings) : null;
+  const announcement = announcementsEnabled()
+    ? currentAnnouncement({ announcementFeed: globalSettings.announcementFeed, announcementsDismissed: settings.announcementsDismissed })
+    : null;
   // Replies waiting for an answer or a link, on the Inbox item; the job agent's finds and drafts on its own (E16-6).
   const [waiting, agent, installed, byStatus, profiles] = await Promise.all([
     inboxCount().catch(() => 0),
@@ -91,7 +109,15 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
       </a>
       <Sidebar
         userName={userName}
-        update={isAdmin ? updateNotice(settings) : null}
+        update={
+          isAdmin
+            ? updateNotice({
+                latestVersion: globalSettings.latestVersion,
+                latestVersionUrl: globalSettings.latestVersionUrl,
+                updateDismissed: globalSettings.updateDismissed,
+              })
+            : null
+        }
         currentVersion={appVersion}
         desktop={isDesktopApp()}
         repositoryUrl={repositoryUrlFor(env.DOSSIER_RELEASES_REPO)}
@@ -124,7 +150,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
       {/* A new notice starts over, once the one before was dismissed. */}
       {announcement && <AnnouncementNotice key={announcement.id} announcement={announcement} />}
       {/* Asked once, until answered (#172); nothing is sent before a yes. It waits while the setup guide is open. */}
-      {isAdmin && askForUsagePing(settings) && !setupInProgress(settings.setupGuide) && <UsagePingDialog host={USAGE_PING_HOST} />}
+      {isAdmin && askForUsagePing(globalSettings) && !setupInProgress(settings.setupGuide) && <UsagePingDialog host={USAGE_PING_HOST} />}
     </div>
   );
 }

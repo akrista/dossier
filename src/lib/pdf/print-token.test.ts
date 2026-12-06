@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { PRINT_TOKEN_LIFETIME_SECONDS, signPrintToken, verifyPrintToken } from "./print-token";
+import { runWithUserId, withStrictTenantMode } from "@/lib/auth/user-context";
+
+import { decodePrintToken, PRINT_TOKEN_LIFETIME_SECONDS, signPrintToken, verifyPrintToken } from "./print-token";
 
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32) } }));
 
@@ -27,5 +29,13 @@ describe("print tokens", () => {
     expect(await verifyPrintToken(forged, "/print/base")).toBe(false);
     expect(await verifyPrintToken("garbage", "/print/base")).toBe(false);
     expect(await verifyPrintToken(null, "/print/base")).toBe(false);
+  });
+
+  it("embeds uid and enforces userId presence in strict mode", async () => {
+    await withStrictTenantMode(async () => {
+      await expect(signPrintToken("/print/base")).rejects.toThrow(/without an authenticated userId/);
+      const token = await runWithUserId("alice", () => signPrintToken("/print/base"));
+      await expect(decodePrintToken(token, "/print/base")).resolves.toEqual({ userId: "alice" });
+    });
   });
 });

@@ -4,6 +4,7 @@
 //   docker/bin/yarn prisma db seed -- --demo              plus the prototype's sample data
 //   docker/bin/yarn prisma db seed -- --demo --reset      replacing an existing profile and applications
 
+import { runUnscoped } from "@/lib/auth/user-context";
 import { createPrismaClient } from "@/lib/database";
 
 import { seedBuiltIns } from "./seed/built-ins";
@@ -20,13 +21,15 @@ async function main() {
 
   const db = createPrismaClient(process.env.DATABASE_URL ?? "");
   try {
-    await seedBuiltIns(db);
-    console.log("Seeded the built-in themes.");
+    await runUnscoped(async () => {
+      await seedBuiltIns(db);
+      console.log("Seeded the built-in themes.");
 
-    if (flags.has("--demo")) {
-      const { applications } = await seedDemo(db, { reset: flags.has("--reset") });
-      console.log(`Loaded the demo data: Jane Doe's profile and ${applications} applications.`);
-    }
+      if (flags.has("--demo")) {
+        const { applications } = await seedDemo(db, { reset: flags.has("--reset") });
+        console.log(`Loaded the demo data: Jane Doe's profile and ${applications} applications.`);
+      }
+    });
   } finally {
     await db.$disconnect();
   }

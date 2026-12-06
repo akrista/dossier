@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 
 import { KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { loadAiConfig, loadAiSettingsView } from "@/lib/ai/config";
+import { isStrictTenantMode } from "@/lib/auth/user-context";
 import { verifySession } from "@/lib/auth/session";
 import { agentPortal, jobSearchView, loadJobSearchConfig } from "@/lib/job-search/config";
 import { portalUpdates } from "@/lib/portals/updates";
@@ -13,7 +14,7 @@ import { agentPortals } from "@/lib/agent/run";
 import { listAgentSearches } from "@/lib/agent/searches";
 import { providerOption } from "@/lib/ai/provider-options";
 import { lastNightlyBackup } from "@/lib/backup-schedule";
-import { backupsDir } from "@/lib/backups";
+import { backupsRootDir } from "@/lib/backups";
 import { mcpUrl } from "@/lib/connector/oauth";
 import { exportFileName } from "@/lib/data-export";
 import { isSqliteUrl } from "@/lib/database";
@@ -59,14 +60,19 @@ export const metadata: Metadata = { title: "Settings" };
 /** Settings (PRD §6.8); the section is in `?section=` (E10-1), and without one the overview (E34-2). */
 export default async function SettingsPage({ searchParams }: PageProps<"/settings">) {
   const session = await verifySession();
-  const isAdmin = (session.role ?? "ADMIN") === "ADMIN";
-  const allowGlobalKeys = session.allowGlobalKeys ?? true;
+  const isAdmin = isStrictTenantMode() ? session.role === "ADMIN" : (session.role ?? "ADMIN") === "ADMIN";
+  const allowGlobalKeys = session.allowGlobalKeys ?? (isStrictTenantMode() ? false : true);
   const params = await searchParams;
   const section = settingsSectionFromParam(params.section);
-  const [settings, status, aiView] = await Promise.all([loadSettings(), loadSettingsStatus(), section === "ai" ? loadAiSettingsView() : null]);
+  const [settings, globalSettings, status, aiView] = await Promise.all([
+    loadSettings(),
+    loadGlobalSettings(),
+    loadSettingsStatus(),
+    section === "ai" ? loadAiSettingsView() : null,
+  ]);
   const effectiveKeyPreference =
     section === "ai" || section === "jobs" || section === "account"
-      ? (session.keyPreference ?? (await loadGlobalSettings().catch(() => null))?.keyPreference ?? KeyPreference.USER_FIRST)
+      ? (session.keyPreference ?? globalSettings.keyPreference ?? KeyPreference.USER_FIRST)
       : KeyPreference.USER_FIRST;
   const hasPersonalKey =
     section === "ai"
@@ -165,17 +171,26 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         />
       ) : section === "data" ? (
         <DataSection
-          hasApiKey={[settings.apiKeyEnc, settings.jsearchKeyEnc, settings.adzunaKeyEnc].some((key) => key !== null) || Object.keys(settings.portalKeysEnc).length > 0}
+          hasApiKey={
+            [
+              settings.apiKeyEnc,
+              settings.jsearchKeyEnc,
+              settings.adzunaKeyEnc,
+              settings.typesafeKeyEnc,
+              settings.decisionsKeyEnc,
+              settings.openrouterScoringKeyEnc,
+            ].some((key) => key !== null) || Object.keys(settings.portalKeysEnc).length > 0
+          }
           exportName={exportFileName()}
           backups={{
-            on: settings.nightlyBackup,
+            on: isAdmin ? globalSettings.nightlyBackup : false,
             retentionDays: env.DOSSIER_BACKUP_RETENTION_DAYS,
-            dir: backupsDir(),
-            lastRun: whenRan(await lastNightlyBackup()),
-            problem: settings.backupProblem,
+            dir: isAdmin ? backupsRootDir() : "",
+            lastRun: isAdmin ? whenRan(await lastNightlyBackup()) : null,
+            problem: isAdmin ? globalSettings.backupProblem : null,
             onlyWhileOpen: isDesktopApp(),
           }}
-          jobRetentionHours={settings.jobRetentionHours}
+          jobRetentionHours={globalSettings.jobRetentionHours}
           isAdmin={isAdmin}
         />
       ) : section === "documents" ? (
@@ -195,11 +210,11 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         />
       ) : (
         <AboutSection
-          facts={await aboutFacts(session)}
-          usagePing={await usagePingView()}
+          facts={await aboutFacts(session, isAdmin)}
+          usagePing={isAdmin ? usagePingView(globalSettings) : { host: USAGE_PING_HOST, choice: null, source: null, id: null, production: false }}
           updates={{
-            daily: settings.updateCheck,
-            available: isAdmin ? availableUpdate(settings) : null,
+            daily: isAdmin ? globalSettings.updateCheck : false,
+            available: isAdmin ? availableUpdate(globalSettings) : null,
             disabled: env.DOSSIER_RELEASES_REPO === "off",
             upgradeGuideUrl: upgradeGuideUrlFor(env.DOSSIER_RELEASES_REPO),
           }}
@@ -246,24 +261,27 @@ function formatBytes(bytes: number): string {
 }
 
 /** The About rows (SET-12). */
-async function aboutFacts(session: { userEmail?: string; role?: UserRole }): Promise<AboutFacts> {
+async function aboutFacts(session: { userEmail?: string; role?: UserRole }, isAdmin: boolean): Promise<AboutFacts> {
   const requestHeaders = await headers();
   const host = requestHeaders.get("x-forwarded-host")?.split(",")[0]?.trim() || requestHeaders.get("host") || "Unknown";
   const sqlite = isSqliteUrl(env.DATABASE_URL);
-  const [[database], ai, applications] = await Promise.all([
-    sqlite
-      ? prisma.$queryRaw<{ size: bigint }[]>`SELECT page_count * page_size AS size FROM pragma_page_count(), pragma_page_size()`
-      : prisma.$queryRaw<{ size: bigint }[]>`SELECT pg_database_size(current_database()) AS size`,
+  const [databaseRows, ai, applications] = await Promise.all([
+    isAdmin
+      ? sqlite
+        ? prisma.$queryRaw<{ size: bigint }[]>`SELECT page_count * page_size AS size FROM pragma_page_count(), pragma_page_size()`
+        : prisma.$queryRaw<{ size: bigint }[]>`SELECT pg_database_size(current_database()) AS size`
+      : Promise.resolve(null),
     loadAiConfig(),
     prisma.application.count({ where: { awaitingReview: false } }),
   ]);
   const signInFact = session.userEmail
-    ? `${session.userEmail} · ${(session.role ?? UserRole.ADMIN) === UserRole.ADMIN ? "Administrator" : "User"}`
+    ? `${session.userEmail} · ${isAdmin ? "Administrator" : "User"}`
     : "set via DOSSIER_PASSWORD";
+  const dbEngine = sqlite ? "SQLite" : "PostgreSQL";
   return [
     { label: "Version", value: appVersion },
     { label: "Server", value: host },
-    { label: "Database", value: `${sqlite ? "SQLite" : "PostgreSQL"} · ${formatBytes(Number(database.size))}` },
+    { label: "Database", value: databaseRows?.[0] ? `${dbEngine} · ${formatBytes(Number(databaseRows[0].size))}` : dbEngine },
     { label: "Sign-in", value: isDesktopApp() ? "none, on this computer" : signInFact },
     { label: "AI", value: [providerOption(ai.provider).name, ai.model].filter(Boolean).join(" · ") },
     { label: "Applications", value: String(applications) },
@@ -271,9 +289,8 @@ async function aboutFacts(session: { userEmail?: string; role?: UserRole }): Pro
 }
 
 /** The usage ping's switch in About (#172): the answer in effect, who gave it, and the install ID. */
-async function usagePingView(): Promise<UsagePingView> {
-  const settings = await loadSettings();
-  return { host: USAGE_PING_HOST, ...usagePingChoice(settings), id: settings.usagePingId, production: process.env.NODE_ENV === "production" };
+function usagePingView(globalSettings: Awaited<ReturnType<typeof loadGlobalSettings>>): UsagePingView {
+  return { host: USAGE_PING_HOST, ...usagePingChoice(globalSettings), id: globalSettings.usagePingId, production: process.env.NODE_ENV === "production" };
 }
 
 /** Settings → Job search's portals, each with its update from the catalog (E23-5). */

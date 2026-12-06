@@ -13,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { PROVIDER_OPTIONS } from "@/lib/ai/provider-options";
 import { JOB_SOURCES, JSEARCH_HOSTS } from "@/lib/job-search/search";
+import { OPENROUTER_SCORING_MODEL, SCORER_INFO, SCORERS, type Scorer } from "@/lib/scoring/scorers";
 
 import {
   createUser,
@@ -69,6 +70,12 @@ export function AdminScreen({
   const [globalJsearchKey, setGlobalJsearchKey] = useState("");
   const [globalAdzunaAppId, setGlobalAdzunaAppId] = useState(initialGlobal.jobSearch.adzuna.appId);
   const [globalAdzunaKey, setGlobalAdzunaKey] = useState("");
+  const initialScoring = initialGlobal.scoring ?? { scorer: "AI" as Scorer, keys: {}, openrouterModel: OPENROUTER_SCORING_MODEL };
+  const [globalScorer, setGlobalScorer] = useState<Scorer>(initialScoring.scorer);
+  const [globalOpenrouterModel, setGlobalOpenrouterModel] = useState(initialScoring.openrouterModel);
+  const [globalTypesafeKey, setGlobalTypesafeKey] = useState("");
+  const [globalDecisionsKey, setGlobalDecisionsKey] = useState("");
+  const [globalOpenrouterScoringKey, setGlobalOpenrouterScoringKey] = useState("");
 
   // Per-user editing state
   const [editingKeysFor, setEditingKeysFor] = useState<string | null>(null);
@@ -101,7 +108,13 @@ export function AdminScreen({
       if (res.data.invitePath) {
         const fullUrl = typeof window !== "undefined" ? `${window.location.origin}${res.data.invitePath}` : res.data.invitePath;
         setLastInviteUrl(fullUrl);
-        toast("User created. Share the one-time invite link below.");
+        if (res.data.emailSent) {
+          toast("User created and invitation email sent.");
+        } else if (res.data.emailError) {
+          toast(`User created, but email failed (${res.data.emailError}). Share the link below.`);
+        } else {
+          toast("User created. Share the one-time invite link below.");
+        }
       } else {
         setLastInviteUrl(null);
         toast("User created.");
@@ -124,12 +137,20 @@ export function AdminScreen({
           ...(globalJsearchKey.trim() ? { jsearchKey: { action: "set", value: globalJsearchKey } } : {}),
           adzunaAppId: globalAdzunaAppId,
           ...(globalAdzunaKey.trim() ? { adzunaKey: { action: "set", value: globalAdzunaKey } } : {}),
+          scorer: globalScorer,
+          openrouterScoringModel: globalOpenrouterModel,
+          ...(globalTypesafeKey.trim() ? { typesafeKey: { action: "set", value: globalTypesafeKey } } : {}),
+          ...(globalDecisionsKey.trim() ? { decisionsKey: { action: "set", value: globalDecisionsKey } } : {}),
+          ...(globalOpenrouterScoringKey.trim() ? { openrouterScoringKey: { action: "set", value: globalOpenrouterScoringKey } } : {}),
         }),
       );
       if (!res.ok) return;
       setGlobalAiKey("");
       setGlobalJsearchKey("");
       setGlobalAdzunaKey("");
+      setGlobalTypesafeKey("");
+      setGlobalDecisionsKey("");
+      setGlobalOpenrouterScoringKey("");
       toast("Global key settings saved.");
       router.refresh();
     });
@@ -149,7 +170,13 @@ export function AdminScreen({
       if (res.data.invitePath) {
         const fullUrl = typeof window !== "undefined" ? `${window.location.origin}${res.data.invitePath}` : res.data.invitePath;
         setLastInviteUrl(fullUrl);
-        toast("New one-time invite link generated.");
+        if (res.data.emailSent) {
+          toast("Invitation email sent (backup link also shown above).");
+        } else if (res.data.emailError) {
+          toast(`Invite link generated, but email failed: ${res.data.emailError}`);
+        } else {
+          toast("New one-time invite link generated.");
+        }
       }
       router.refresh();
     });
@@ -195,13 +222,16 @@ export function AdminScreen({
     });
   };
 
-  const handleClearGlobalKey = (which: "ai" | "jsearch" | "adzuna") => {
+  const handleClearGlobalKey = (which: "ai" | "jsearch" | "adzuna" | "typesafe" | "decisions" | "openrouterScoring") => {
     startTransition(async () => {
       const res = toastResult(
         await saveGlobalKeySettings({
           ...(which === "ai" ? { aiKey: { action: "clear" } } : {}),
           ...(which === "jsearch" ? { jsearchKey: { action: "clear" } } : {}),
           ...(which === "adzuna" ? { adzunaKey: { action: "clear" }, adzunaAppId: "" } : {}),
+          ...(which === "typesafe" ? { typesafeKey: { action: "clear" } } : {}),
+          ...(which === "decisions" ? { decisionsKey: { action: "clear" } } : {}),
+          ...(which === "openrouterScoring" ? { openrouterScoringKey: { action: "clear" } } : {}),
         }),
       );
       if (res.ok) {
@@ -697,6 +727,72 @@ export function AdminScreen({
                 {(initialGlobal.jobSearch.adzuna.keyState === "set" || initialGlobal.jobSearch.adzuna.keyState === "unreadable") && (
                   <Button variant="text" size="sm" type="button" className="self-start" onClick={() => handleClearGlobalKey("adzuna")}>
                     Clear global Adzuna key
+                  </Button>
+                )}
+              </div>
+
+              <Select
+                label="Global scoring model"
+                value={globalScorer}
+                onChange={(e) => setGlobalScorer(e.target.value as Scorer)}
+              >
+                {SCORERS.map((id) => (
+                  <option key={id} value={id}>
+                    {SCORER_INFO[id].name}
+                  </option>
+                ))}
+              </Select>
+              <Input
+                label="Global OpenRouter scoring model"
+                value={globalOpenrouterModel}
+                onChange={(e) => setGlobalOpenrouterModel(e.target.value)}
+                placeholder={OPENROUTER_SCORING_MODEL}
+              />
+              <div className="flex flex-col gap-1.5">
+                <Input
+                  label="Global TypeSafe (Jev) API key"
+                  type="password"
+                  value={globalTypesafeKey}
+                  onChange={(e) => setGlobalTypesafeKey(e.target.value)}
+                  placeholder={
+                    initialScoring.keys.JEV === "set"
+                      ? "Saved · enter new key to replace"
+                      : initialScoring.keys.JEV === "env"
+                        ? "From DOSSIER_TYPESAFE_KEY · enter to override"
+                        : "Enter global TypeSafe key"
+                  }
+                />
+                {(initialScoring.keys.JEV === "set" || initialScoring.keys.JEV === "unreadable") && (
+                  <Button variant="text" size="sm" type="button" className="self-start" onClick={() => handleClearGlobalKey("typesafe")}>
+                    Clear global TypeSafe key
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Input
+                  label="Global OpenAI Decisions API key"
+                  type="password"
+                  value={globalDecisionsKey}
+                  onChange={(e) => setGlobalDecisionsKey(e.target.value)}
+                  placeholder={initialScoring.keys.DECISIONS === "set" ? "Saved · enter new key to replace" : "Enter global OpenAI Decisions key"}
+                />
+                {(initialScoring.keys.DECISIONS === "set" || initialScoring.keys.DECISIONS === "unreadable") && (
+                  <Button variant="text" size="sm" type="button" className="self-start" onClick={() => handleClearGlobalKey("decisions")}>
+                    Clear global OpenAI Decisions key
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Input
+                  label="Global OpenRouter scoring API key"
+                  type="password"
+                  value={globalOpenrouterScoringKey}
+                  onChange={(e) => setGlobalOpenrouterScoringKey(e.target.value)}
+                  placeholder={initialScoring.keys.OPENROUTER === "set" ? "Saved · enter new key to replace" : "Enter global OpenRouter scoring key"}
+                />
+                {(initialScoring.keys.OPENROUTER === "set" || initialScoring.keys.OPENROUTER === "unreadable") && (
+                  <Button variant="text" size="sm" type="button" className="self-start" onClick={() => handleClearGlobalKey("openrouterScoring")}>
+                    Clear global OpenRouter scoring key
                   </Button>
                 )}
               </div>

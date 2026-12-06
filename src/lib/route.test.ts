@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KeyPreference, UserRole } from "@/generated/prisma/enums";
+
 import { getSession } from "./auth/session";
+import { getUserContext, withStrictTenantMode } from "./auth/user-context";
 import { messages } from "./messages";
 import { isSameOrigin, route } from "./route";
 
@@ -105,5 +108,30 @@ describe("route", () => {
     );
     const response = await withParams(request("GET"), { params: Promise.resolve({ id: "42" }) });
     expect(await response.json()).toEqual({ id: "42" });
+  });
+
+  it("wraps handlers in runWithUserContext and rejects sessions missing userId in strict mode", async () => {
+    vi.mocked(getSession).mockResolvedValue({
+      ...session,
+      userId: "user-abc",
+      role: UserRole.USER,
+      allowGlobalKeys: true,
+      keyPreference: KeyPreference.GLOBAL_FIRST,
+    });
+    const inspect = route(async () => {
+      await Promise.resolve();
+      return Response.json(getUserContext());
+    });
+    const response = await inspect(request("GET"), undefined);
+    expect(await response.json()).toEqual({
+      userId: "user-abc",
+      role: UserRole.USER,
+      allowGlobalKeys: true,
+      keyPreference: KeyPreference.GLOBAL_FIRST,
+    });
+
+    vi.mocked(getSession).mockResolvedValue(session);
+    const strictResponse = await withStrictTenantMode(() => inspect(request("GET"), undefined));
+    expect(strictResponse.status).toBe(401);
   });
 });

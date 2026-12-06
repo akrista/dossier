@@ -10,7 +10,7 @@ import { cache } from "react";
 import { KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { verifyPassword } from "@/lib/auth/password-hash";
-import { ensureUserContextBox, enterUserContext, runUnscoped, type UserContext } from "@/lib/auth/user-context";
+import { ensureUserContextBox, enterUserContext, isStrictTenantMode, runUnscoped, type UserContext } from "@/lib/auth/user-context";
 import { env } from "@/lib/env";
 import { deriveKey } from "@/lib/keys";
 import { prisma } from "@/lib/prisma";
@@ -210,13 +210,15 @@ const loadSession = cache(async (): Promise<Session | null> => {
         keyPreference: admin.keyPreference,
       };
     }
-  } catch {
+    if (isStrictTenantMode()) return null;
+  } catch (error) {
+    if (isStrictTenantMode()) throw error;
     // In unit tests without a database, fall back to the decoded token.
   }
 
   return {
     ...session,
-    role: session.role ?? UserRole.ADMIN,
+    role: session.role ?? UserRole.USER,
   };
 });
 
@@ -248,7 +250,7 @@ export async function getSession(): Promise<Session | null> {
  */
 export async function verifySession(): Promise<Session> {
   const session = await getSession();
-  if (!session) redirect("/login");
+  if (!session || (isStrictTenantMode() && !session.userId)) redirect("/login");
   return session;
 }
 
@@ -258,7 +260,9 @@ export async function verifySession(): Promise<Session> {
  */
 export async function verifyAdminSession(): Promise<Session> {
   const session = await verifySession();
-  if (session.role && session.role !== UserRole.ADMIN) redirect("/");
+  if (isStrictTenantMode() ? session.role !== UserRole.ADMIN : Boolean(session.role && session.role !== UserRole.ADMIN)) {
+    redirect("/");
+  }
   return session;
 }
 

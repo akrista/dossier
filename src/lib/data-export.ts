@@ -627,6 +627,10 @@ export async function buildExport(
         : [],
     );
 
+    const exportedPostingIds = new Set(postings.map((posting) => posting.id));
+    const exportedSearchIds = new Set(searches.map((search) => search.id));
+    const exportedCandidateIds = new Set(agentCandidates.map((candidate) => candidate.id));
+
     return {
       format: EXPORT_FORMAT,
       schemaVersion: EXPORT_SCHEMA_VERSION,
@@ -653,10 +657,10 @@ export async function buildExport(
       applications,
       postings,
       searches,
-      postingFinds,
+      postingFinds: postingFinds.filter((find) => exportedPostingIds.has(find.postingId) && exportedSearchIds.has(find.searchId)),
       agentCandidates,
       agentSearches: agentSearches.map((search) => ({ ...search, ...agentSearchInputSchema.parse(search) })),
-      agentCandidateSearches,
+      agentCandidateSearches: agentCandidateSearches.filter((link) => exportedCandidateIds.has(link.candidateId)),
       startups,
       startupBlocks,
       installedPortals: installedPortals.map((portal) => ({ ...portal, origin: portal.origin as "file" | "link" | "catalog" })),

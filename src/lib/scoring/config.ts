@@ -55,6 +55,51 @@ export function resolveScoringConfig(saved: SavedKeys, source: KeyEnv, secret?: 
   return { scorer, saved: saved.scorer !== null, keys, openrouterModel: saved.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL };
 }
 
+/**
+ * Resolves a user's effective scoring config with `allowGlobalKeys` and `keyPreference`,
+ * mapping inherited global keys to `"env"` so non-personal keys never show a personal `"set"` state.
+ */
+export function resolveUserScoringConfig(
+  userSettings: SavedKeys,
+  globalSettings: (SavedKeys & { keyPreference?: KeyPreference }) | null,
+  source: KeyEnv,
+  options: { allowGlobalKeys?: boolean; keyPreference?: KeyPreference | null; secret?: string } = {},
+): ScoringConfig {
+  const allowGlobalKeys = options.allowGlobalKeys ?? true;
+  if (!allowGlobalKeys) {
+    return resolveScoringConfig(userSettings, {}, options.secret);
+  }
+  if (!globalSettings) {
+    return resolveScoringConfig(userSettings, source, options.secret);
+  }
+  const preference = options.keyPreference ?? globalSettings.keyPreference ?? KeyPreference.USER_FIRST;
+  const userConfig = resolveScoringConfig(userSettings, {}, options.secret);
+  const globalConfig = resolveScoringConfig(globalSettings, source, options.secret);
+  const keys: Partial<Record<Scorer, ScorerKeyConfig>> = {};
+  for (const id of SCORERS) {
+    if (!SCORER_INFO[id].key) continue;
+    const uKey = userConfig.keys[id] ?? { key: null, keyState: "none" as const };
+    const gKey: ScorerKeyConfig = globalConfig.keys[id]
+      ? { key: globalConfig.keys[id]!.key, keyState: globalConfig.keys[id]!.key ? "env" : "none" }
+      : { key: null, keyState: "none" };
+    if (preference === KeyPreference.GLOBAL_FIRST) {
+      keys[id] = gKey.key ? gKey : uKey;
+    } else {
+      keys[id] = uKey.keyState !== "none" ? uKey : gKey;
+    }
+  }
+  const scorer =
+    userSettings.scorer ??
+    globalSettings.scorer ??
+    (source.DOSSIER_SCORER ? FROM_ENV[source.DOSSIER_SCORER] : "AI");
+  return {
+    scorer,
+    saved: userSettings.scorer !== null || globalSettings.scorer !== null,
+    keys,
+    openrouterModel: userSettings.openrouterScoringModel ?? globalSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+  };
+}
+
 /** The scoring configuration in effect right now. */
 export async function loadScoringConfig(): Promise<ScoringConfig> {
   const ctx = getUserContext();
@@ -66,22 +111,10 @@ export async function loadScoringConfig(): Promise<ScoringConfig> {
     return resolveScoringConfig(userSettings, env);
   }
   const globalSettings = await loadGlobalSettings().catch(() => null);
-  if (!globalSettings) return resolveScoringConfig(userSettings, env);
-  const preference = ctx.keyPreference ?? globalSettings.keyPreference ?? KeyPreference.USER_FIRST;
-  const pickKey = <K extends "typesafeKeyEnc" | "decisionsKeyEnc" | "openrouterScoringKeyEnc">(field: K) =>
-    preference === KeyPreference.GLOBAL_FIRST
-      ? (globalSettings[field] ?? userSettings[field] ?? null)
-      : (userSettings[field] ?? globalSettings[field] ?? null);
-  return resolveScoringConfig(
-    {
-      scorer: userSettings.scorer ?? globalSettings.scorer,
-      typesafeKeyEnc: pickKey("typesafeKeyEnc"),
-      decisionsKeyEnc: pickKey("decisionsKeyEnc"),
-      openrouterScoringKeyEnc: pickKey("openrouterScoringKeyEnc"),
-      openrouterScoringModel: userSettings.openrouterScoringModel ?? globalSettings.openrouterScoringModel ?? null,
-    },
-    env,
-  );
+  return resolveUserScoringConfig(userSettings, globalSettings, env, {
+    allowGlobalKeys: ctx.allowGlobalKeys,
+    keyPreference: ctx.keyPreference,
+  });
 }
 
 export const scoringView = (config: ScoringConfig): ScoringView => ({

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { KeyPreference, UserRole } from "@/generated/prisma/enums";
-import { ensureUserContextBox, enterUserContext, getUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { ensureUserContextBox, enterUserContext, getUserContext, runUnscoped, runWithUserId, withStrictTenantMode } from "@/lib/auth/user-context";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 const db = createTestClient();
@@ -106,6 +106,17 @@ describe("per-user Prisma tenant scoping", () => {
           value: "Carlos Anderson",
         }),
       ]);
+    });
+  });
+
+  it("defaults to unprivileged USER context with allowGlobalKeys=false in strict tenant mode", async () => {
+    await withStrictTenantMode(async () => {
+      expect(getUserContext()).toEqual({
+        userId: "",
+        role: UserRole.USER,
+        allowGlobalKeys: false,
+        keyPreference: null,
+      });
     });
   });
 });

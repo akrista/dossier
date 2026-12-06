@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { runWithUserId } from "@/lib/auth/user-context";
+
 import { HOLD_MS, heldPdf, holdPdf, pdfDownload } from "./downloads";
 
 const pdf = new Uint8Array([37, 80, 68, 70]);
@@ -25,5 +27,18 @@ describe("held PDFs", () => {
     expect(response.headers.get("content-type")).toBe("application/pdf");
     expect(response.headers.get("content-disposition")).toContain("filename*=UTF-8''Jane%20%E2%80%93%20Resume.pdf");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(pdf);
+  });
+
+  it("isolates held PDFs per userId and prevents cross-user eviction", () => {
+    const now = Date.now();
+    const aliceId = runWithUserId("alice", () => holdPdf(pdf, "Alice.pdf", now));
+    expect(runWithUserId("bob", () => heldPdf(aliceId, now))).toBeNull();
+    expect(runWithUserId("alice", () => heldPdf(aliceId, now))).toEqual({ pdf, fileName: "Alice.pdf" });
+
+    // Bob holding 25 PDFs never evicts Alice's held PDF.
+    runWithUserId("bob", () => {
+      for (let i = 0; i < 25; i++) holdPdf(pdf, `Bob-${i}.pdf`, now);
+    });
+    expect(runWithUserId("alice", () => heldPdf(aliceId, now))).toEqual({ pdf, fileName: "Alice.pdf" });
   });
 });

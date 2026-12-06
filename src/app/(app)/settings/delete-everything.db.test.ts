@@ -19,8 +19,14 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
+const sessionUser = vi.hoisted(() => ({ userId: undefined as string | undefined, role: undefined as "ADMIN" | "USER" | undefined }));
 vi.mock("@/lib/auth/session", () => ({
-  getSession: async () => ({ persistent: false, issuedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }),
+  getSession: async () => ({
+    persistent: false,
+    issuedAt: new Date(),
+    expiresAt: new Date(Date.now() + 60_000),
+    ...(sessionUser.userId ? { userId: sessionUser.userId, role: sessionUser.role ?? "ADMIN" } : {}),
+  }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const redirected = vi.hoisted(() => ({ to: "" }));
@@ -123,5 +129,31 @@ describe("deleteEverything (E10-8)", () => {
     if (!file.ok) throw new Error(file.error);
     await importExport(prisma(), file.data);
     expect(await snapshot()).toBe(before);
+  });
+
+  it("deletes only the invoking admin's backups and downloads without wiping another user's files", async () => {
+    const { runWithUserId } = await import("@/lib/auth/user-context");
+    await runWithUserId("admin-1", async () => {
+      await prisma().profile.create({ data: { name: "Admin" } });
+    });
+    await mkdir(path.join(dataDir.path, "backups", "admin-1"), { recursive: true });
+    await writeFile(path.join(dataDir.path, "backups", "admin-1", "dossier-backup-before-import-2026-09-28-010000.json"), "{}");
+    await mkdir(path.join(dataDir.path, "backups", "bob-1"), { recursive: true });
+    await writeFile(path.join(dataDir.path, "backups", "bob-1", "dossier-backup-before-import-2026-09-28-010000.json"), "{}");
+    await mkdir(path.join(dataDir.path, "downloads", "bob-1"), { recursive: true });
+    await writeFile(path.join(dataDir.path, "downloads", "bob-1", "bob.zip"), "zip");
+
+    sessionUser.userId = "admin-1";
+    sessionUser.role = "ADMIN";
+    try {
+      await expect(deleteEverything({ confirm: "DELETE" })).rejects.toThrow("NEXT_REDIRECT");
+    } finally {
+      sessionUser.userId = undefined;
+      sessionUser.role = undefined;
+    }
+
+    expect(await readdir(path.join(dataDir.path, "backups", "bob-1"))).toEqual(["dossier-backup-before-import-2026-09-28-010000.json"]);
+    expect(await readdir(path.join(dataDir.path, "downloads", "bob-1"))).toEqual(["bob.zip"]);
+    await expect(readdir(path.join(dataDir.path, "backups", "admin-1"))).rejects.toThrow();
   });
 });

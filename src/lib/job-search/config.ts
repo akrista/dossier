@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { KeyPreference } from "@/generated/prisma/enums";
+import { KeyPreference, UserRole } from "@/generated/prisma/enums";
 import { getUserContext } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
 import { BUILT_IN_PORTALS } from "@/lib/portals/built-in";
@@ -38,6 +38,8 @@ export type PortalSetup = {
   on: boolean;
   /** Text and choice fields' values. */
   fields: Record<string, string>;
+  /** Optional redacted fields for browser views when global plaintext fields shouldn't be exposed to non-admins. */
+  viewFields?: Record<string, string>;
   /** Secret fields: the value (server only, never sent to the browser) and where it's from. */
   keys: Record<string, { value: string | null; state: JobKeyState }>;
   /** When its note was accepted (the Bundesagentur's, #223); its searches wait until then. */
@@ -197,12 +199,14 @@ export function resolveJobSearchConfigChain(
   options: {
     allowGlobalKeys?: boolean;
     keyPreference?: KeyPreference | null;
+    isAdmin?: boolean;
     secret?: string;
     installed?: readonly InstalledPortal[];
     withdrawn?: readonly WithdrawnPortal[];
   } = {},
 ): JobSearchConfig[] {
   const allowGlobalKeys = options.allowGlobalKeys ?? true;
+  const isAdmin = options.isAdmin ?? false;
   const preference = options.keyPreference ?? globalSettings?.keyPreference ?? KeyPreference.USER_FIRST;
   const installed = options.installed ?? [];
   const withdrawn = options.withdrawn ?? [];
@@ -247,12 +251,21 @@ export function resolveJobSearchConfigChain(
     portals: userOwnBase.portals.map((portal) => {
       const globalPortal = globalConfig.portals.find((candidate) => candidate.id === portal.id);
       const hasGlobalSecret = globalPortal ? Object.values(globalPortal.keys).some((k) => Boolean(k.value)) : false;
+      const globalKeys = globalPortal
+        ? Object.fromEntries(
+            Object.entries(globalPortal.keys).map(([name, key]) => [
+              name,
+              { value: key.value, state: (key.value ? "env" : "none") as JobKeyState },
+            ]),
+          )
+        : portal.keys;
       return {
         ...portal,
         on: userOwnBase.saved ? portal.on : (globalPortal?.on ?? portal.on),
         acceptedAt: portal.acceptedAt ?? globalPortal?.acceptedAt ?? null,
-        keys: globalPortal?.keys ?? portal.keys,
+        keys: globalKeys,
         fields: hasGlobalSecret && globalPortal ? globalPortal.fields : { ...globalPortal?.fields, ...portal.fields },
+        ...(isAdmin ? {} : { viewFields: portal.fields }),
       };
     }),
   };
@@ -286,6 +299,7 @@ export async function loadJobSearchConfigChain(): Promise<JobSearchConfig[]> {
   return resolveJobSearchConfigChain(userSettings, globalSettings, env, {
     allowGlobalKeys: ctx.allowGlobalKeys,
     keyPreference: ctx.keyPreference,
+    isAdmin: ctx.role === UserRole.ADMIN,
     installed,
     withdrawn: catalog.withdrawn,
   });
@@ -340,29 +354,32 @@ const pickInfo = ({ name, description, tag, keyUrl, quotaPeriod, countries, kind
 export function jobSearchView(config: JobSearchConfig, updates: Readonly<Record<string, PortalUpdate>> = {}): JobSearchSettingsView {
   const portals: PortalView[] = config.portals
     .filter((portal) => portal.offered)
-    .map((portal) => ({
-      id: portal.id,
-      // Plain values only: this goes to the browser, which can't take the credit link's pattern.
-      ...pickInfo(sourceInfo(portal.id)),
-      on: portal.on,
-      installed: portal.installed ? { origin: portal.installed.origin, reviewed: portal.installed.reviewed, termsUrl: portal.config.termsUrl ?? null } : null,
-      version: portal.config.version,
-      withdrawal: portal.withdrawal,
-      update: updates[portal.id] ?? null,
-      acceptedAt: portal.acceptedAt,
-      consent: portal.config.consent?.note ?? null,
-      fields: portal.config.fields
-        .filter((field) => field.type !== "server")
-        .map((field) =>
-          field.type === "secret"
-            ? { name: field.name, label: field.label, type: "secret" as const, keyState: portal.keys[field.name].state, envName: BUILT_IN_ENV[portal.id]?.[field.name] ?? null }
-            : field.type === "choice"
-              ? { name: field.name, label: field.label, type: "choice" as const, value: portal.fields[field.name], options: field.options.map(({ value, label }) => ({ value, label })) }
-              : field.type === "list"
-                ? { name: field.name, label: field.label, type: "list" as const, value: portal.fields[field.name] ?? "", max: field.max, help: field.help ?? null }
-                : { name: field.name, label: field.label, type: "text" as const, value: portal.fields[field.name] ?? "" },
-        ),
-    }));
+    .map((portal) => {
+      const visibleFields = portal.viewFields ?? portal.fields;
+      return {
+        id: portal.id,
+        // Plain values only: this goes to the browser, which can't take the credit link's pattern.
+        ...pickInfo(sourceInfo(portal.id)),
+        on: portal.on,
+        installed: portal.installed ? { origin: portal.installed.origin, reviewed: portal.installed.reviewed, termsUrl: portal.config.termsUrl ?? null } : null,
+        version: portal.config.version,
+        withdrawal: portal.withdrawal,
+        update: updates[portal.id] ?? null,
+        acceptedAt: portal.acceptedAt,
+        consent: portal.config.consent?.note ?? null,
+        fields: portal.config.fields
+          .filter((field) => field.type !== "server")
+          .map((field) =>
+            field.type === "secret"
+              ? { name: field.name, label: field.label, type: "secret" as const, keyState: portal.keys[field.name].state, envName: BUILT_IN_ENV[portal.id]?.[field.name] ?? null }
+              : field.type === "choice"
+                ? { name: field.name, label: field.label, type: "choice" as const, value: visibleFields[field.name] ?? field.default, options: field.options.map(({ value, label }) => ({ value, label })) }
+                : field.type === "list"
+                  ? { name: field.name, label: field.label, type: "list" as const, value: visibleFields[field.name] ?? "", max: field.max, help: field.help ?? null }
+                  : { name: field.name, label: field.label, type: "text" as const, value: visibleFields[field.name] ?? "" },
+          ),
+      };
+    });
   return { portals, freehire: { host: new URL(config.freehire.url).host } };
 }
 
@@ -414,8 +431,13 @@ export async function savePortals(
   change: (current: { portals: SavedPortals; keys: SavedPortalKeys }) => { portals: SavedPortals; keys: SavedPortalKeys },
   db?: Prisma.TransactionClient,
 ): Promise<void> {
-  const saved = await loadSettings(db);
-  const effective = resolveJobSearchConfig(saved, env);
+  const ctx = getUserContext();
+  const [saved, installed] = await Promise.all([loadSettings(db), loadInstalledPortals(db)]);
+  const effectiveEnv: JobEnv =
+    ctx.userId && !ctx.allowGlobalKeys
+      ? { DOSSIER_FREEHIRE_URL: env.DOSSIER_FREEHIRE_URL, DOSSIER_JOBS_ARBEITSAGENTUR: env.DOSSIER_JOBS_ARBEITSAGENTUR }
+      : env;
+  const effective = resolveJobSearchConfig(saved, effectiveEnv, undefined, installed);
   const { portals, keys } = savedPortals(saved);
   // What's in effect from the environment becomes what's saved, as a saved choice did before.
   const current: SavedPortals = portals ?? Object.fromEntries(effective.portals.map((portal) => [portal.id, { on: portal.on, fields: {}, acceptedAt: null }]));

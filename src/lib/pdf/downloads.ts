@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
+import { currentUserId, isStrictTenantMode } from "@/lib/auth/user-context";
 import { contentDisposition } from "@/lib/file-name";
 
 // Rendered PDFs waiting to be downloaded. The download button has the server
@@ -12,10 +13,10 @@ import { contentDisposition } from "@/lib/file-name";
 
 /** How long a rendered PDF waits for its download. */
 export const HOLD_MS = 5 * 60_000;
-/** The most PDFs held at once; the oldest goes first. */
+/** The most PDFs held at once per user; the oldest goes first. */
 const MAX_HELD = 20;
 
-type Held = { pdf: Uint8Array; fileName: string; expires: number };
+type Held = { userId: string; pdf: Uint8Array; fileName: string; expires: number };
 
 // Kept on globalThis so the dev server's hot reloads don't drop them.
 const globalForHeld = globalThis as unknown as { heldPdfs?: Map<string, Held> };
@@ -26,19 +27,27 @@ function dropExpired(now: number): void {
 }
 
 /** Keeps a rendered PDF for its download; returns the id to fetch it by. */
-export function holdPdf(pdf: Uint8Array, fileName: string, now = Date.now()): string {
+export function holdPdf(pdf: Uint8Array, fileName: string, now = Date.now(), userId = currentUserId()): string {
+  if (!userId && isStrictTenantMode()) {
+    throw new Error("Refusing to hold a PDF without an authenticated userId.");
+  }
   dropExpired(now);
-  while (held.size >= MAX_HELD) held.delete(held.keys().next().value!);
+  const ownedIds = [...held.entries()].filter(([, entry]) => entry.userId === userId).map(([id]) => id);
+  while (ownedIds.length >= MAX_HELD) {
+    held.delete(ownedIds.shift()!);
+  }
   const id = randomUUID();
-  held.set(id, { pdf, fileName, expires: now + HOLD_MS });
+  held.set(id, { userId, pdf, fileName, expires: now + HOLD_MS });
   return id;
 }
 
-/** A held PDF, or null once it has expired. */
-export function heldPdf(id: string, now = Date.now()): { pdf: Uint8Array; fileName: string } | null {
+/** A held PDF for the active user, or null once it has expired or belongs to another user. */
+export function heldPdf(id: string, now = Date.now(), userId = currentUserId()): { pdf: Uint8Array; fileName: string } | null {
+  if (!userId && isStrictTenantMode()) return null;
   dropExpired(now);
   const file = held.get(id);
-  return file ? { pdf: file.pdf, fileName: file.fileName } : null;
+  if (!file || file.userId !== userId) return null;
+  return { pdf: file.pdf, fileName: file.fileName };
 }
 
 /** A PDF as a download named `fileName`. */

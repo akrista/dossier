@@ -51,8 +51,14 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
+const sessionUser = vi.hoisted(() => ({ userId: undefined as string | undefined }));
 vi.mock("@/lib/auth/session", () => ({
-  getSession: async () => ({ persistent: false, issuedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }),
+  getSession: async () => ({
+    persistent: false,
+    issuedAt: new Date(),
+    expiresAt: new Date(Date.now() + 60_000),
+    ...(sessionUser.userId ? { userId: sessionUser.userId, role: "USER" as const } : {}),
+  }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 // The calendar's side is tested in src/lib/google; here it's off unless a test says otherwise.
@@ -926,5 +932,49 @@ describe("the email", () => {
     const first = await finishedRewrite({ units: email, previous: null });
     expect(await undoEmailRewrite({ id: "app-1", jobId: first.id })).toEqual({ ok: false, error: "There's nothing to undo." });
     expect(await saved()).toEqual(email);
+  });
+});
+
+describe("cross-tenant child-record isolation", () => {
+  it("refuses reading, editing, or deleting another user's documents, versions, and notes", async () => {
+    const { runWithUserId } = await import("@/lib/auth/user-context");
+    let aliceAppId = "";
+    let aliceVersionId = "";
+    let aliceNoteId = "";
+
+    await runWithUserId("alice", async () => {
+      const app = await prisma().application.create({
+        data: {
+          company: "AliceCo",
+          role: "Architect",
+          documents: { create: [{ kind: "RESUME", units: [{ id: "summary", label: "Summary", text: "Alice secret" }] }] },
+        },
+        include: { documents: true },
+      });
+      aliceAppId = app.id;
+      const version = await prisma().documentVersion.create({
+        data: { documentId: app.documents[0].id, units: [{ id: "summary", label: "Summary", text: "Alice v1" }], cause: "WRITTEN" },
+      });
+      aliceVersionId = version.id;
+      const note = await prisma().note.create({ data: { applicationId: app.id, body: "Alice private note" } });
+      aliceNoteId = note.id;
+    });
+
+    sessionUser.userId = "bob";
+    try {
+      expect(await listVersions({ id: aliceAppId, document: "RESUME" })).toEqual({ ok: false, error: "That application no longer exists." });
+      expect(await loadVersion({ id: aliceAppId, versionId: aliceVersionId })).toEqual({ ok: false, error: "That application no longer exists." });
+      expect(await saveUnit({ id: aliceAppId, document: "RESUME", unitId: "summary", text: "Bob overwrite", expected: "Alice secret" })).toEqual({
+        ok: false,
+        error: "That application no longer exists.",
+      });
+      expect(await deleteNote({ id: aliceAppId, noteId: aliceNoteId })).toEqual({ ok: false, error: "That application no longer exists." });
+    } finally {
+      sessionUser.userId = undefined;
+    }
+
+    await runWithUserId("alice", async () => {
+      expect((await prisma().note.findUniqueOrThrow({ where: { id: aliceNoteId } })).body).toBe("Alice private note");
+    });
   });
 });

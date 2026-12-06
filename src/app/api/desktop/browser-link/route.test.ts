@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const config = vi.hoisted(() => ({ DOSSIER_DESKTOP_TOKEN: undefined as string | undefined }));
 vi.mock("@/lib/env", () => ({ env: config }));
+const bootstrap = vi.hoisted(() => ({
+  resolveDesktopAdmin: vi.fn(async () => ({ userId: "admin-1", role: "ADMIN" as const, passwordHash: "hash-1" })),
+}));
+vi.mock("@/lib/auth/bootstrap", () => bootstrap);
 const session = vi.hoisted(() => ({ startSession: vi.fn(async () => {}) }));
 vi.mock("@/lib/auth/session", () => session);
 
@@ -29,7 +33,12 @@ describe("signing the system browser in from the desktop app (#365, #327)", () =
     const first = await open(path);
     expect(first.status).toBe(303);
     expect(first.headers.get("location")).toBe("/api/google/connect?scopes=calendar");
-    expect(session.startSession).toHaveBeenCalledWith({ persistent: false });
+    expect(session.startSession).toHaveBeenCalledWith({
+      persistent: false,
+      userId: "admin-1",
+      role: "ADMIN",
+      passwordHash: "hash-1",
+    });
 
     // Used once: the second time goes to the sign-in page, which says how to get a new one.
     const again = await open(path);

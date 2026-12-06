@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInviteToken } from "@/lib/auth/invite";
+import { isInviteEmailAddress, isSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
 import { knownBrowser, rememberBrowser } from "@/lib/auth/known-browser";
 import { startLoginAttempt } from "@/lib/auth/login-throttle";
 import { passwordMatches, startSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import { loadProfileName } from "@/lib/profile-data";
 
-import { acceptInvite, signIn, signInWithForm } from "./actions";
+import { acceptInvite, requestPasswordReset, signIn, signInWithForm } from "./actions";
 import { loginMessages } from "./messages";
 
 const request = vi.hoisted(() => ({ userAgent: "Mozilla/5.0 Chrome/150.0" }));
@@ -27,6 +28,11 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 vi.mock("@/lib/auth/login-throttle", () => ({ startLoginAttempt: vi.fn() }));
 vi.mock("@/lib/auth/known-browser", () => ({ knownBrowser: vi.fn(async () => null), rememberBrowser: vi.fn() }));
+vi.mock("@/lib/auth/invite-email", () => ({
+  isInviteEmailAddress: vi.fn((s: string) => s.includes("@")),
+  isSmtpConfigured: vi.fn(() => true),
+  sendInviteEmail: vi.fn(async () => ({ sent: true })),
+}));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/lib/profile-data", () => ({ loadProfileName: vi.fn() }));
 
@@ -230,6 +236,48 @@ describe("acceptInvite", () => {
           role: "USER",
         }),
       );
+    } finally {
+      delete (prisma as unknown as { user?: unknown }).user;
+    }
+  });
+});
+
+describe("requestPasswordReset", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    letThrough();
+    vi.mocked(isSmtpConfigured).mockReturnValue(true);
+    vi.mocked(isInviteEmailAddress).mockImplementation((s) => s.includes("@"));
+  });
+
+  it("sends a 1-hour reset link for active email users and returns the same message for unknown emails", async () => {
+    const findUnique = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "u-carlos", email: "carlos@example.com", name: "Carlos", disabledAt: null })
+      .mockResolvedValueOnce(null);
+    const update = vi.fn().mockResolvedValue({});
+    (prisma as unknown as { user: unknown }).user = { findUnique, update };
+
+    try {
+      const existing = await requestPasswordReset({ email: "Carlos@Example.com" });
+      expect(existing).toEqual({
+        ok: true,
+        data: { message: "If an active account matches that email address, a one-time password reset link is on its way." },
+      });
+      expect(update).toHaveBeenCalledOnce();
+      expect(sendInviteEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "carlos@example.com",
+          name: "Carlos",
+          kind: "reset",
+          invitePath: expect.stringMatching(/^\/login\/invite\?token=/),
+        }),
+      );
+
+      // Unknown email returns identical response without enumerating accounts:
+      const unknown = await requestPasswordReset({ email: "nobody@example.com" });
+      expect(unknown).toEqual(existing);
+      expect(sendInviteEmail).toHaveBeenCalledOnce();
     } finally {
       delete (prisma as unknown as { user?: unknown }).user;
     }

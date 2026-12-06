@@ -13,8 +13,14 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
+const sessionUser = vi.hoisted(() => ({ userId: undefined as string | undefined }));
 vi.mock("@/lib/auth/session", () => ({
-  getSession: async () => ({ persistent: false, issuedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }),
+  getSession: async () => ({
+    persistent: false,
+    issuedAt: new Date(),
+    expiresAt: new Date(Date.now() + 60_000),
+    ...(sessionUser.userId ? { userId: sessionUser.userId, role: "USER" as const } : {}),
+  }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
@@ -608,5 +614,30 @@ describe("the gap prompt (E33-4)", () => {
     expect((await loadProfileSettings(TEST_PROFILE_ID)).gapsNotHere).toEqual(["e1 kubernetes", "e2 kubernetes"]);
     await notHereAskedSkill({ profileId: TEST_PROFILE_ID, roleId: "e1", key: "kubernetes", on: false });
     expect((await loadProfileSettings(TEST_PROFILE_ID)).gapsNotHere).toEqual(["e2 kubernetes"]);
+  });
+
+  it("refuses linking skills across users' roles or projects", async () => {
+    const { runWithUserId } = await import("@/lib/auth/user-context");
+    let aliceExpId = "";
+    let aliceSkillId = "";
+
+    await runWithUserId("alice", async () => {
+      const profile = await prisma().profile.create({ data: { name: "Alice" } });
+      const exp = await prisma().experience.create({ data: { profileId: profile.id, role: "Lead" } });
+      const skill = await prisma().skill.create({ data: { profileId: profile.id, name: "Rust" } });
+      aliceExpId = exp.id;
+      aliceSkillId = skill.id;
+    });
+
+    sessionUser.userId = "bob";
+    try {
+      await setExperienceSkill({ experienceId: aliceExpId, skillId: aliceSkillId, attached: true });
+    } finally {
+      sessionUser.userId = undefined;
+    }
+
+    await runWithUserId("alice", async () => {
+      expect(await prisma().experienceSkill.count()).toBe(0);
+    });
   });
 });

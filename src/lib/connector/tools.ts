@@ -134,6 +134,9 @@ async function resolvePosting(source: PostingSource): Promise<ResolvedPosting | 
     return { text: pasted.text, url: pasted.url, postingId: null };
   }
   if (source.search_id) {
+    if (!(await prisma.postingSearch.count({ where: { id: source.search_id } }))) {
+      return { error: "There's no such posting in that search. Use a number from search_jobs." };
+    }
     // Numbered in the order the search found them, as search_jobs listed them (E22-5).
     const kept = await postingsOfSearch(source.search_id);
     const found = source.number ? kept[source.number - 1] : undefined;

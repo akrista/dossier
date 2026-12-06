@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
 import type { DocumentKind } from "@/generated/prisma/enums";
+import { ActionError } from "@/lib/action";
 import { unitsSchema, type Unit } from "@/lib/application-data";
 import { saveVersion, type VersionNote } from "@/lib/document-versions";
 import { prisma } from "@/lib/prisma";
@@ -34,6 +35,9 @@ export async function updateDocuments<T>(
   for (let attempt = 1; ; attempt++) {
     try {
       return await prisma.$transaction(async (tx) => {
+        if (!(await tx.application.count({ where: { id: applicationId } }))) {
+          throw new ActionError("That application no longer exists.");
+        }
         const rows = await tx.document.findMany({ where: { applicationId } });
         const documents: DocumentUnits = {};
         for (const row of rows) documents[row.kind] = unitsSchema.parse(row.units);

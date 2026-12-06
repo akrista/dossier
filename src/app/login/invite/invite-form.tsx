@@ -1,29 +1,32 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useActionState, useState, useTransition, type FormEvent } from "react";
 
 import { toastResult } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { controlClassName } from "@/components/ui/field";
 import { cn } from "@/lib/cn";
 
-import { acceptInvite } from "../actions";
+import { acceptInvite, acceptInviteWithForm } from "../actions";
 
 export function InviteForm({
   token,
   email,
   initialName,
+  isPasswordReset = false,
 }: {
   token: string;
   email: string;
   initialName: string;
+  isPasswordReset?: boolean;
 }) {
   const router = useRouter();
   const [name, setName] = useState(initialName);
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [posted, formAction] = useActionState(acceptInviteWithForm, null);
+  const [error, setError] = useState<string | null>(posted?.error ?? null);
   const [pending, startTransition] = useTransition();
 
   function submit(event: FormEvent) {
@@ -46,11 +49,14 @@ export function InviteForm({
   }
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-5">
+    <form action={formAction} onSubmit={submit} noValidate className="flex flex-col gap-5">
+      <input type="hidden" name="token" value={token} />
       <div className="flex flex-col gap-1.5">
-        <h1 className="font-serif text-[28px] leading-[1.15] tracking-[-0.01em]">Set up your account</h1>
+        <h1 className="font-serif text-[28px] leading-[1.15] tracking-[-0.01em]">
+          {isPasswordReset ? "Reset your password" : "Set up your account"}
+        </h1>
         <p className="text-sm text-muted">
-          Choose a password for <span className="font-medium text-ink">{email}</span>.
+          Choose a {isPasswordReset ? "new " : ""}password for <span className="font-medium text-ink">{email}</span>.
         </p>
       </div>
 

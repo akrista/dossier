@@ -1,3 +1,4 @@
+import { resolveDesktopAdmin } from "@/lib/auth/bootstrap";
 import { startSession } from "@/lib/auth/session";
 import { DESKTOP_TOKEN_HEADER, isDesktopToken } from "@/lib/desktop";
 
@@ -8,6 +9,7 @@ import { DESKTOP_TOKEN_HEADER, isDesktopToken } from "@/lib/desktop";
  */
 export async function GET(request: Request) {
   if (!isDesktopToken(request.headers.get(DESKTOP_TOKEN_HEADER))) return new Response(null, { status: 404 });
-  await startSession({ persistent: true });
+  const admin = await resolveDesktopAdmin();
+  await startSession({ persistent: true, ...admin });
   return new Response(null, { status: 303, headers: { location: "/" } });
 }

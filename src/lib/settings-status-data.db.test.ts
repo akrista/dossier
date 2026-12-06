@@ -1,20 +1,33 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveSettings } from "@/lib/settings-data";
+import { UserRole } from "@/generated/prisma/enums";
+import { runWithUserContext, withStrictTenantMode } from "@/lib/auth/user-context";
+import { saveGlobalSettings, saveSettings } from "@/lib/settings-data";
+import { googleView } from "@/lib/settings-views";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 import { aiRunsLocally, currentAiTest, loadSettingsStatus, runFailed } from "./settings-status-data";
 
+const sessionState = vi.hoisted(() => ({ current: null as { userId: string; role: UserRole; userEmail?: string; allowGlobalKeys?: boolean } | null }));
 const db = vi.hoisted(() => ({ client: undefined as ReturnType<typeof createTestClient> | undefined }));
 vi.mock("@/lib/prisma", async () => {
   const { createTestClient } = await import("@/test/db");
   db.client = createTestClient();
   return { prisma: db.client };
 });
+vi.mock("@/lib/auth/session", () => ({
+  verifySession: vi.fn(async () => {
+    if (!sessionState.current) throw new Error("no session");
+    return sessionState.current;
+  }),
+}));
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32), DOSSIER_BACKUP_RETENTION_DAYS: 14, DATABASE_URL: process.env.DATABASE_URL, DOSSIER_DATA_DIR: "/tmp/dossier-status-test" } }));
 const prisma = () => db.client!;
 
-beforeEach(() => resetDatabase(prisma()));
+beforeEach(async () => {
+  sessionState.current = null;
+  await resetDatabase(prisma());
+});
 afterAll(() => prisma().$disconnect());
 
 const now = new Date("2026-11-17T10:00:00Z");
@@ -48,7 +61,7 @@ describe("the parts of the status (E34-1)", () => {
 describe("loadSettingsStatus (E34-1)", () => {
   it("reads every section from what's stored", async () => {
     const status = await loadSettingsStatus(now);
-    expect(Object.keys(status)).toEqual(["ai", "documents", "scoring", "jobs", "agent", "google", "notifications", "connector", "data", "about"]);
+    expect(Object.keys(status)).toEqual(["ai", "documents", "scoring", "jobs", "agent", "google", "notifications", "connector", "account", "data", "about"]);
     expect(status.documents.state).toBe("A4 · The posting's language · warm tone");
     expect(status.jobs.tone).toBe("off");
     expect(status.agent.tone).toBe("off");
@@ -64,5 +77,41 @@ describe("loadSettingsStatus (E34-1)", () => {
     }
     const { jobs } = await loadSettingsStatus(now);
     expect(jobs).toMatchObject({ tone: "look", note: "FreeHire stopped working", problem: { summary: "FreeHire has failed since 15 Nov", fix: "Fix FreeHire" } });
+  });
+
+  it("shares global Google OAuth client across users while redacting global backup and update status for non-admins", async () => {
+    const { encryptSecret, GOOGLE_CLIENT_SECRET } = await import("@/lib/secrets");
+    await prisma().user.createMany({
+      data: [
+        { id: "u-admin", email: "admin", passwordHash: "h", role: UserRole.ADMIN },
+        { id: "u-user", email: "carlos@example.com", passwordHash: "h", role: UserRole.USER },
+      ],
+    });
+    await saveGlobalSettings({
+      googleClientId: "global-client.apps.googleusercontent.com",
+      googleClientSecretEnc: encryptSecret(GOOGLE_CLIENT_SECRET, "GOCSPX-secret"),
+      nightlyBackup: true,
+      backupProblem: "Disk full on /data/backups",
+      latestVersion: "99.0.0",
+      latestVersionUrl: "https://github.com/akrista/dossier/releases/tag/v99.0.0",
+    });
+
+    await withStrictTenantMode(async () => {
+      sessionState.current = { userId: "u-user", role: UserRole.USER, userEmail: "carlos@example.com", allowGlobalKeys: true };
+      const userResult = await runWithUserContext({ userId: "u-user", role: UserRole.USER, allowGlobalKeys: true, keyPreference: null }, async () => ({
+        status: await loadSettingsStatus(now),
+        google: await googleView(),
+      }));
+      // Non-admin user inherits global Google OAuth client availability ("disconnected", not "unconfigured") without seeing global clientId.
+      expect(userResult.google.status).toBe("disconnected");
+      // Non-admin user does not see host backup problem or update notice.
+      expect(userResult.status.data.problem?.summary ?? "").not.toBe("the last backup failed");
+      expect(userResult.status.about.note ?? "").not.toContain("99.0.0");
+
+      sessionState.current = { userId: "u-admin", role: UserRole.ADMIN, userEmail: "admin", allowGlobalKeys: true };
+      const adminStatus = await runWithUserContext({ userId: "u-admin", role: UserRole.ADMIN, allowGlobalKeys: true, keyPreference: null }, () => loadSettingsStatus(now));
+      expect(adminStatus.data.problem?.summary).toBe("the last backup failed");
+      expect(adminStatus.about.note).toContain("99.0.0");
+    });
   });
 });

@@ -1,7 +1,10 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 import { Agent, fetch as undiciFetch } from "undici";
 
+import { currentUserId } from "@/lib/auth/user-context";
 import { cached, remember } from "@/lib/job-search/cache";
 import { jobSearchError, JobSearchError, type ErrorInfo } from "@/lib/job-search/errors";
 import { readLimited } from "@/lib/job-search/http";
@@ -154,13 +157,14 @@ function requestFor(config: PortalConfig, request: Request, values: TemplateValu
 
 const lastRequest = ((globalThis as { __dossierPortalLastRequest?: Map<string, number> }).__dossierPortalLastRequest ??= new Map());
 
-/** Waits for the portal's minimum gap between requests. */
+/** Waits for the portal's minimum gap between requests, scoped per user context. */
 async function paced(config: PortalConfig, signal?: AbortSignal): Promise<void> {
   if (config.minGapSeconds <= 0) return;
-  const wait = (lastRequest.get(config.id) ?? 0) + config.minGapSeconds * 1000 - Date.now();
+  const paceKey = `${config.id}:${currentUserId()}`;
+  const wait = (lastRequest.get(paceKey) ?? 0) + config.minGapSeconds * 1000 - Date.now();
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
   signal?.throwIfAborted();
-  lastRequest.set(config.id, Date.now());
+  lastRequest.set(paceKey, Date.now());
 }
 
 /**
@@ -398,7 +402,8 @@ export function portalAdapter(config: PortalConfig, { guarded = false }: { guard
     const { url, headers } = requestFor(config, config.search, values, fields);
     const keep = config.search.keepMinutes;
     if (keep <= 0) return ask(url, headers, values, fields, context);
-    const key = `portal-answer:${config.id}@${config.version}:${url.href}:${JSON.stringify(headers)}`;
+    const configDigest = createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 12);
+    const key = `portal-answer:${config.id}@${config.version}:${configDigest}:${url.href}:${JSON.stringify(headers)}`;
     const hit = cached<SearchPage>(key);
     if (hit) return hit;
     const running = downloads.get(key);

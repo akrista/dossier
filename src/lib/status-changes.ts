@@ -23,6 +23,7 @@ export async function applyStatusChange(
   { sentVia }: { sentVia?: SentVia } = {},
 ): Promise<StatusChangeResult> {
   return db.$transaction(async (tx) => {
+    if (!(await tx.application.count({ where: { id: applicationId } }))) return { outcome: "not-found" };
     // Lock the row so two changes to the same application can't interleave:
     // a write that changes nothing locks it in PostgreSQL and SQLite alike.
     await tx.$executeRaw`UPDATE "Application" SET id = id WHERE id = ${applicationId}`;
@@ -61,6 +62,7 @@ export async function undoStatusChange(db: PrismaClient, eventId: string): Promi
   return db.$transaction(async (tx) => {
     const event = await tx.statusEvent.findUnique({ where: { id: eventId } });
     if (!event) return { outcome: "not-found" };
+    if (!(await tx.application.count({ where: { id: event.applicationId } }))) return { outcome: "not-found" };
 
     await tx.$executeRaw`UPDATE "Application" SET id = id WHERE id = ${event.applicationId}`;
     const latest = await tx.statusEvent.findFirst({

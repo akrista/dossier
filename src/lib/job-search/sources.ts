@@ -136,20 +136,33 @@ export const portalInfo = (config: PortalConfig): PortalInfo => ({
 
 type PortalEntry = { info: SourceInfo; plain: PortalInfo };
 
-let portalScopeResolver = (): string => "";
+type PortalSourcesGlobalState = {
+  resolver: () => string;
+  installedByScope: Map<string, Map<string, PortalEntry>>;
+  updatedByScope: Map<string, Map<string, PortalEntry>>;
+};
+
+const globalForPortalSources = globalThis as unknown as {
+  __dossierPortalSourcesState?: PortalSourcesGlobalState;
+};
+const portalSourcesState: PortalSourcesGlobalState = (globalForPortalSources.__dossierPortalSourcesState ??= {
+  resolver: () => "",
+  installedByScope: new Map(),
+  updatedByScope: new Map(),
+});
 
 /** Registers a server-side scope resolver so per-user installed portals stay isolated across requests. */
 export function setPortalScopeResolver(resolver: () => string): void {
-  portalScopeResolver = resolver;
+  portalSourcesState.resolver = resolver;
 }
 
 /** The installed portals known here, keyed by tenant scope ("" in browser / single-tenant). */
-const INSTALLED_BY_SCOPE = new Map<string, Map<string, PortalEntry>>();
+const INSTALLED_BY_SCOPE = portalSourcesState.installedByScope;
 
 /** Built-ins' updates from the catalog (E23-5), keyed by tenant scope. */
-const UPDATED_BY_SCOPE = new Map<string, Map<string, PortalEntry>>();
+const UPDATED_BY_SCOPE = portalSourcesState.updatedByScope;
 
-function installedMap(scope = portalScopeResolver()): Map<string, PortalEntry> {
+function installedMap(scope = portalSourcesState.resolver()): Map<string, PortalEntry> {
   let map = INSTALLED_BY_SCOPE.get(scope);
   if (!map) {
     map = new Map();
@@ -158,7 +171,7 @@ function installedMap(scope = portalScopeResolver()): Map<string, PortalEntry> {
   return map;
 }
 
-function updatedMap(scope = portalScopeResolver()): Map<string, PortalEntry> {
+function updatedMap(scope = portalSourcesState.resolver()): Map<string, PortalEntry> {
   let map = UPDATED_BY_SCOPE.get(scope);
   if (!map) {
     map = new Map();
@@ -168,7 +181,7 @@ function updatedMap(scope = portalScopeResolver()): Map<string, PortalEntry> {
 }
 
 /** Replaces what's known about installed portals; one with a built-in's id is that built-in's update. */
-export function rememberInstalledPortals(portals: readonly PortalInfo[], scope = portalScopeResolver()): void {
+export function rememberInstalledPortals(portals: readonly PortalInfo[], scope = portalSourcesState.resolver()): void {
   const installed = installedMap(scope);
   const updated = updatedMap(scope);
   installed.clear();

@@ -8,7 +8,8 @@ import { UserRole } from "@/generated/prisma/enums";
 import { ActionError, publicAction } from "@/lib/action";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { clientIp } from "@/lib/auth/client-ip";
-import { hashInviteToken } from "@/lib/auth/invite";
+import { createInviteToken, hashInviteToken } from "@/lib/auth/invite";
+import { isInviteEmailAddress, isSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
 import { knownBrowser, rememberBrowser } from "@/lib/auth/known-browser";
 import { startLoginAttempt } from "@/lib/auth/login-throttle";
 import { safeNextPath } from "@/lib/auth/next-path";
@@ -133,12 +134,85 @@ export const acceptInvite = publicAction(
       role: updated.role,
       passwordHash: updated.passwordHash,
     });
+    await rememberBrowser();
 
     const firstName = updated.name.trim().split(/\s+/)[0] || "there";
     toast(`Welcome, ${firstName}.`);
     return { redirectTo: "/" };
   },
 );
+
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+const RESET_CONFIRMATION_MESSAGE =
+  "If an active account matches that email address, a one-time password reset link is on its way.";
+
+/**
+ * Self-service password reset request on `/login`. Rate-limited per IP via `LoginThrottle`
+ * and always returns the same confirmation message so accounts cannot be enumerated.
+ */
+export const requestPasswordReset = publicAction(
+  z.object({
+    email: z.string().trim().min(1, "Enter your email address.").max(200),
+  }),
+  async ({ email }) => {
+    if (!isSmtpConfigured()) {
+      throw new ActionError("Email password reset isn't configured on this server. Ask an administrator to reset your password.");
+    }
+
+    const hdrs = await headers();
+    const attempt = await startLoginAttempt(prisma, { ip: clientIp(hdrs), browser: await knownBrowser() });
+    if (!attempt.allowed) {
+      const message = attempt.limit === "everyone" ? pausedForNewBrowsersMessage : tooManyAttemptsMessage;
+      throw new ActionError(message(attempt.waitMs));
+    }
+
+    const normalized = email.trim().toLowerCase();
+    if (!isInviteEmailAddress(normalized) || !(prisma as { user?: unknown }).user) {
+      return { message: RESET_CONFIRMATION_MESSAGE };
+    }
+
+    const user = await runUnscoped(() => prisma.user.findUnique({ where: { email: normalized } }));
+    if (!user || user.disabledAt !== null) {
+      return { message: RESET_CONFIRMATION_MESSAGE };
+    }
+
+    const now = new Date();
+    const invite = createInviteToken(now);
+    const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
+
+    await runUnscoped(() =>
+      prisma.user.update({
+        where: { id: user.id },
+        data: {
+          inviteTokenHash: invite.tokenHash,
+          inviteExpiresAt: expiresAt,
+        },
+      }),
+    );
+
+    await sendInviteEmail({
+      to: user.email,
+      name: user.name,
+      invitePath: `/login/invite?token=${invite.token}`,
+      expiresAt,
+      kind: "reset",
+    });
+
+    return { message: RESET_CONFIRMATION_MESSAGE };
+  },
+);
+
+/** Form-action fallback for `/login/invite` when submitted before client hydration. */
+export async function acceptInviteWithForm(_previous: SignInFormState, form: FormData): Promise<SignInFormState> {
+  const name = text(form, "name").trim();
+  const result = await acceptInvite({
+    token: text(form, "token"),
+    ...(name ? { name } : {}),
+    password: text(form, "password"),
+  });
+  if (!result.ok) return { error: result.error };
+  redirect(result.data.redirectTo);
+}
 
 /** What the sign-in form shows after a submit that `signInWithForm` handled. */
 export type SignInFormState = { error: string } | null;

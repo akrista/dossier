@@ -10,10 +10,10 @@ import { classifyReply } from "@/lib/ai/tasks";
 import { emit } from "@/lib/notifications/notify";
 import { unitsSchema } from "@/lib/application-data";
 import { emailParts } from "@/lib/application-email";
-import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { currentUserId, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { logServerError } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
-import { loadSettings } from "@/lib/settings-data";
+import { loadSettings, loadUserSettings } from "@/lib/settings-data";
 import { lastKnownTimeZone } from "@/lib/time-zone";
 
 import { googleConnection, loadGoogleAccount } from "./account";
@@ -264,7 +264,12 @@ export async function readReply(emailId: string, signal?: AbortSignal, { tentati
   ]);
 }
 
-const globalForSync = globalThis as unknown as { inboxTimer?: ReturnType<typeof setTimeout>; inboxRunning?: boolean };
+const globalForSync = globalThis as unknown as {
+  inboxTimer?: ReturnType<typeof setTimeout>;
+  inboxRunningUsers?: Set<string>;
+  inboxScheduledSweepRunning?: boolean;
+};
+const runningInboxUsers = () => (globalForSync.inboxRunningUsers ??= new Set());
 
 async function checkCurrentAccount(): Promise<void> {
   const [connection, settings] = await Promise.all([googleConnection(), loadSettings()]);
@@ -277,8 +282,9 @@ async function checkCurrentAccount(): Promise<void> {
 
 /** One scheduled check: interviews changed in Google Calendar, then new mail while reading is on. */
 async function scheduledCheck(): Promise<void> {
-  if (globalForSync.inboxRunning) return;
-  globalForSync.inboxRunning = true;
+  if (globalForSync.inboxScheduledSweepRunning) return;
+  globalForSync.inboxScheduledSweepRunning = true;
+  const active = runningInboxUsers();
   try {
     if ((prisma as { user?: unknown }).user) {
       const users = await runUnscoped(() =>
@@ -289,36 +295,70 @@ async function scheduledCheck(): Promise<void> {
       );
       if (users.length > 0) {
         for (const user of users) {
-          await runWithUserId(user.id, () => checkCurrentAccount(), user);
+          if (active.has(user.id)) continue;
+          active.add(user.id);
+          try {
+            await runWithUserId(user.id, () => checkCurrentAccount(), user);
+          } finally {
+            active.delete(user.id);
+          }
         }
         return;
       }
     }
-    await checkCurrentAccount();
+    if (active.has("")) return;
+    active.add("");
+    try {
+      await checkCurrentAccount();
+    } finally {
+      active.delete("");
+    }
   } finally {
-    globalForSync.inboxRunning = false;
+    globalForSync.inboxScheduledSweepRunning = false;
   }
 }
 
-/** Runs a check now unless one is running; for "Check now". */
+/** Runs a check now for the active user unless their own check is already running; for "Check now". */
 export async function checkInboxNow(): Promise<SyncResult | null> {
-  if (globalForSync.inboxRunning) return null;
-  globalForSync.inboxRunning = true;
+  const uid = currentUserId();
+  const active = runningInboxUsers();
+  if (active.has(uid)) return null;
+  active.add(uid);
   try {
     return await syncInbox();
   } finally {
-    globalForSync.inboxRunning = false;
+    active.delete(uid);
   }
 }
 
 /** The first check after a start, rather than a whole interval later: the computer may have been off (#325). */
 const FIRST_CHECK_AFTER_MS = 60_000;
 
+async function shortestConfiguredGmailInterval(): Promise<number> {
+  try {
+    if ((prisma as { user?: unknown }).user) {
+      const accounts = await runUnscoped(() => prisma.googleAccount.findMany({ select: { id: true } }));
+      if (accounts.length > 0) {
+        let min = 60;
+        for (const account of accounts) {
+          if (!account.id || account.id === "singleton") continue;
+          const settings = await loadUserSettings(account.id);
+          if (settings.gmailInterval < min) min = settings.gmailInterval;
+        }
+        return min;
+      }
+    }
+    return (await loadSettings())?.gmailInterval ?? 10;
+  } catch {
+    return 10;
+  }
+}
+
 /** Starts the inbox timer, once per process (dev reloads keep the one they have). */
 export function startInboxSchedule(): void {
   if (globalForSync.inboxTimer) return;
   const schedule = async (first = false) => {
-    const minutes = (await loadSettings().catch(() => null))?.gmailInterval ?? 10;
+    const minutes = await shortestConfiguredGmailInterval();
     globalForSync.inboxTimer = setTimeout(
       () => {
         void scheduledCheck()

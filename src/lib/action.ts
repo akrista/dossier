@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { UserRole } from "@/generated/prisma/enums";
 import { getSession, type Session } from "@/lib/auth/session";
-import { runWithUserContext } from "@/lib/auth/user-context";
+import { isStrictTenantMode, runWithUserContext } from "@/lib/auth/user-context";
 import { logServerError } from "@/lib/log";
 import { messages } from "@/lib/messages";
 
@@ -53,7 +53,7 @@ export function action<S extends z.ZodType, T>(
 ): (input: z.input<S>) => Promise<ActionResult<T>> {
   return async (input) => {
     const session = await getSession();
-    if (!session) return { ok: false, error: messages.signedOut };
+    if (!session || (isStrictTenantMode() && !session.userId)) return { ok: false, error: messages.signedOut };
     const invoke = () => run(schema, input, (data, toast) => handler(data, { session, toast }));
     return session.userId
       ? runWithUserContext(
@@ -78,14 +78,16 @@ export function adminAction<S extends z.ZodType, T>(
 ): (input: z.input<S>) => Promise<ActionResult<T>> {
   return async (input) => {
     const session = await getSession();
-    if (!session) return { ok: false, error: messages.signedOut };
-    if (session.role && session.role !== UserRole.ADMIN) return { ok: false, error: messages.forbidden };
+    if (!session || (isStrictTenantMode() && !session.userId)) return { ok: false, error: messages.signedOut };
+    if (isStrictTenantMode() ? session.role !== UserRole.ADMIN : Boolean(session.role && session.role !== UserRole.ADMIN)) {
+      return { ok: false, error: messages.forbidden };
+    }
     const invoke = () => run(schema, input, (data, toast) => handler(data, { session, toast }));
     return session.userId
       ? runWithUserContext(
           {
             userId: session.userId,
-            role: session.role ?? UserRole.ADMIN,
+            role: UserRole.ADMIN,
             allowGlobalKeys: session.allowGlobalKeys ?? true,
             keyPreference: session.keyPreference ?? null,
           },

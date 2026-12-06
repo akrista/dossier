@@ -65,17 +65,22 @@ vi.mock("@/lib/job-search", () => ({
     return { postings: fake.postings.map((posting) => (fake.extra.length > 0 ? { ...posting, source } : posting)), next: "page-2" };
   }),
 }));
-vi.mock("@/lib/job-search/config", () => ({
-  loadJobSearchConfig: vi.fn(async () => ({
+vi.mock("@/lib/job-search/config", () => {
+  const buildFakeConfig = () => ({
     saved: true,
     freehire: { url: "https://freehire.me" },
     portals: [...(fake.source ? [fake.source] : []), ...fake.extra].map((id) => ({ id, on: true, offered: true, fields: {}, keys: {}, acceptedAt: null })),
-  })),
-  enabledPortals: (config: { portals: { id: string; on: boolean }[] }) => config.portals.filter((portal) => portal.on).map((portal) => portal.id),
-  agentPortal: (config: { portals: { id: string; on: boolean }[] }) => config.portals.find((portal) => portal.on && portal.id !== "ARBEITSAGENTUR")?.id ?? null,
-  credentialsFor: () => ({ key: "jsearch-key", host: "openwebninja" }),
-  requestContext: () => ({}),
-}));
+  });
+  return {
+    loadJobSearchConfig: vi.fn(async () => buildFakeConfig()),
+    loadJobSearchConfigChain: vi.fn(async () => [buildFakeConfig()]),
+    enabledPortals: (config: { portals: { id: string; on: boolean }[] }) => config.portals.filter((portal) => portal.on).map((portal) => portal.id),
+    agentPortal: (config: { portals: { id: string; on: boolean }[] }) => config.portals.find((portal) => portal.on && portal.id !== "ARBEITSAGENTUR")?.id ?? null,
+    credentialsFor: () => ({ key: "jsearch-key", host: "openwebninja" }),
+    credentialsChainFor: () => [{ key: "jsearch-key", host: "openwebninja" }],
+    requestContext: () => ({}),
+  };
+});
 vi.mock("@/lib/ai/config", () => ({ isAiConfigured: async () => fake.ai }));
 vi.mock("@/lib/ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai")>()),

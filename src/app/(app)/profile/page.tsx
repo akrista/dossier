@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { loadProfile } from "@/lib/profile-data";
 import { COUNTRIES } from "@/lib/job-search/countries";
 import { loadDemand } from "@/lib/demand";
@@ -16,6 +17,7 @@ export const metadata: Metadata = { title: "Profile" };
  * profile in `?profile=`, or else the one last opened (E24-2).
  */
 export default async function ProfilePage({ searchParams }: PageProps<"/profile">) {
+  await verifySession();
   const { section, profile: asked } = await searchParams;
   const profileId = await openProfileId(typeof asked === "string" ? asked : null);
   const [profile, settings, profiles, levels, workplace, roleUsage, demand] = await Promise.all([

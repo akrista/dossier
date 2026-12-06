@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { loadProfile } from "@/lib/profile-data";
 import { listProfiles, loadProfileSettings, openProfileId } from "@/lib/profiles";
 import { loadSettings } from "@/lib/settings-data";
@@ -11,6 +12,7 @@ export const metadata: Metadata = { title: "Base resume" };
 
 /** The base resume: a live preview of the profile in the chosen theme (RES-1). */
 export default async function BaseResumePage({ searchParams }: PageProps<"/resume">) {
+  await verifySession();
   const { panel, profile: asked } = await searchParams;
   // Each profile has its own Base resume (E24-2): the one asked for, or the one last opened.
   const profileId = await openProfileId(typeof asked === "string" ? asked : null);

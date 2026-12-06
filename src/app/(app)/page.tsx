@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
+import { verifySession } from "@/lib/auth/session";
 import { periodFromParam } from "@/lib/dashboard";
 import { waitingByApplication } from "@/lib/google/inbox-data";
 import { loadDashboard } from "@/lib/dashboard-data";
@@ -24,18 +25,20 @@ export const metadata: Metadata = { title: "Dashboard" };
  * after the rest, as it waits on Google.
  */
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
+  const session = await verifySession();
   const [{ period: param, date }, settings, timeZone] = await Promise.all([searchParams, loadSettings(), userTimeZone()]);
   const now = new Date();
   const range = periodFromParam(param) ?? settings.dashboardPeriod;
   const replies = await waitingByApplication().catch(() => undefined);
-  const [figures, name] = await Promise.all([
+  const [figures, profileName] = await Promise.all([
     loadDashboard({ period: range, quietDays: settings.quietDays, timeZone, replies }),
     loadProfileName(),
   ]);
+  const displayName = session.userName?.trim() || profileName.trim();
   return (
     <Dashboard
       figures={figures}
-      firstName={name.trim().split(/\s+/)[0] ?? ""}
+      firstName={displayName.split(/\s+/)[0] ?? ""}
       period={dayPeriod(hourIn(timeZone))}
       today={longDate(now, timeZone)}
       note={noteState(settings.dailyNote, noteDay(now, timeZone))}

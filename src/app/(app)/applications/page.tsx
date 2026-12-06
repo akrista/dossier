@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { laneNotes, listSummary, resolveListParams, sidebarStatuses, statusesShown, statusSummary } from "@/lib/applications-list";
 import { loadApplicationRows } from "@/lib/applications-data";
 import { calendarInUse } from "@/lib/google/availability";
@@ -17,6 +18,7 @@ export const metadata: Metadata = { title: "Applications" };
  * (E29-1): its title, a line on what stands out, and the status tabs.
  */
 export default async function ApplicationsPage({ searchParams }: PageProps<"/applications">) {
+  await verifySession();
   const [settings, timeZone, replies, calendar] = await Promise.all([
     loadSettings(),
     userTimeZone(),

@@ -3,7 +3,7 @@ import "server-only";
 import { AiProvider } from "@/generated/prisma/enums";
 import { recordUsage } from "@/lib/usage-data";
 
-import { loadAiConfigChain, type AiConfig } from "./config";
+import { isNonAdminAiCaller, loadAiConfigChain, verifyNonAdminAiTarget, type AiConfig } from "./config";
 import { AiError, type AiErrorKind } from "./errors";
 import { providerOption } from "./provider-options";
 import type { AIProvider, CompletionRequest, JsonCompletionRequest } from "./provider";
@@ -104,11 +104,24 @@ export function createProvider(config: AiConfig): AIProvider {
  */
 export async function getAiProvider(): Promise<AIProvider> {
   const chain = await loadAiConfigChain();
-  if (chain.length <= 1) return createProvider(chain[0]);
-
-  const providers: AIProvider[] = [];
+  const enforceNonAdminGuard = isNonAdminAiCaller();
+  const checkedChain: AiConfig[] = [];
   let firstError: unknown;
   for (const config of chain) {
+    if (enforceNonAdminGuard && !config.fromGlobal) {
+      const problem = await verifyNonAdminAiTarget(config.provider, config.baseUrl);
+      if (problem) {
+        firstError ??= AiError.config(problem);
+        continue;
+      }
+    }
+    checkedChain.push(config);
+  }
+  if (checkedChain.length === 0) throw firstError ?? AiError.config("No AI provider is configured.");
+  if (checkedChain.length === 1) return createProvider(checkedChain[0]);
+
+  const providers: AIProvider[] = [];
+  for (const config of checkedChain) {
     try {
       providers.push(createProvider(config));
     } catch (error) {

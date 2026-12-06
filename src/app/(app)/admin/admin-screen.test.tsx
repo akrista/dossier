@@ -75,6 +75,11 @@ describe("AdminScreen", () => {
             arbeitsagentur: { offered: true, acceptedAt: null },
             freehire: { host: "freehire.me" },
           },
+          scoring: {
+            scorer: "JEV",
+            keys: { JEV: "set", DECISIONS: "none", OPENROUTER: "none" },
+            openrouterModel: "openai/gpt-6-luna",
+          },
         }}
       />,
     );
@@ -90,6 +95,8 @@ describe("AdminScreen", () => {
     expect(screen.getByRole("button", { name: "Revoke invite" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear global AI key" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear global JSearch key" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear global TypeSafe key" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Global scoring model")).toHaveValue("JEV");
     expect(screen.getByRole("heading", { name: "Global keys & failover policy" })).toBeInTheDocument();
 
     // Unified per-user Key policy selects (no separate Allow global keys toggle or Inherit option)

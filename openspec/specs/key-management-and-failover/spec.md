@@ -14,15 +14,19 @@ The system SHALL allow every authenticated user to configure, test, and remove t
 - **THEN** the system encrypts the key with `DOSSIER_SECRET` and stores it in that user's own settings scope
 
 ### Requirement: Per-user global key authorization (`allowGlobalKeys`)
-The system SHALL enforce the user's `allowGlobalKeys` flag when resolving AI and job-search credentials. When `allowGlobalKeys` is `false`, the user SHALL NOT use global Admin keys or `DOSSIER_AI_*` / `DOSSIER_JSEARCH_KEY` / `DOSSIER_ADZUNA_KEY` environment keys.
+The system SHALL enforce `allowGlobalKeys` across AI, scoring, and job-search credentials, block environment/global fallbacks when `allowGlobalKeys` is `false`, and prevent non-admin users from probing local AI servers or connecting AI providers to loopback, link-local, metadata, or private-network addresses.
 
 #### Scenario: User with `allowGlobalKeys = false` has no BYOK key
-- **WHEN** a user with `allowGlobalKeys = false` has not configured their own key and triggers an AI task or paid job-search query
+- **WHEN** a user with `allowGlobalKeys = false` has not configured their own key and triggers an AI task, paid scoring call, or paid job-search query
 - **THEN** the system blocks the call and prompts the user to configure their own API key in Settings
 
 #### Scenario: User with `allowGlobalKeys = false` has a BYOK key
-- **WHEN** a user with `allowGlobalKeys = false` has configured their own key and triggers an AI task or job-search query
+- **WHEN** a user with `allowGlobalKeys = false` has configured their own key and triggers an AI task, scoring call, or job-search query
 - **THEN** the system executes the request using only the user's own key and does not fall back to global keys if the request fails
+
+#### Scenario: Non-admin user configures or probes a private or local AI address
+- **WHEN** a user with `role = USER` attempts to probe local AI servers (`LOCAL` / `LMSTUDIO`) or save/test/invoke an AI `baseUrl` resolving to loopback, link-local, metadata, or private-network IPs
+- **THEN** the system rejects the request before opening any network connection to the internal host
 
 ### Requirement: Configurable key preference and automatic failover
 When `allowGlobalKeys` is `true`, the system SHALL order available user and global credentials according to the effective `keyPreference` (`USER_FIRST` or `GLOBAL_FIRST`), use the secondary credential when the primary is unset, and automatically retry once with the secondary credential when the primary fails due to auth (`401`/`402`/`403`), quota (`429`), or upstream unavailability (`503`/unreachable).
@@ -40,8 +44,8 @@ When `allowGlobalKeys` is `true`, the system SHALL order available user and glob
 - **THEN** the system executes the request directly with the global key
 
 ### Requirement: Key resolution transparency in user settings
-The system SHALL display a clear notice in `Settings → AI provider` and `Settings → Job search` indicating whether the signed-in user is required to provide their own BYOK key (`allowGlobalKeys = false`) or is permitted to use server global keys (`allowGlobalKeys = true`), including whether a personal BYOK key is currently saved and the active failover priority (`USER_FIRST` vs `GLOBAL_FIRST`).
+The system SHALL display a clear notice in `Settings → AI provider`, `Settings → Scoring`, and `Settings → Job search` showing whether BYOK is required or global fallback is active (`USER_FIRST` vs `GLOBAL_FIRST`), without marking global keys as user-removable `"set"` keys or leaking global plaintext portal fields to non-admins.
 
 #### Scenario: User with `allowGlobalKeys = true` views AI or Job Search settings
-- **WHEN** an authenticated user with `allowGlobalKeys = true` visits `Settings → AI provider` or `Settings → Job search`
-- **THEN** the page displays a notice explaining their active key priority (`USER_FIRST` or `GLOBAL_FIRST`) and whether requests currently use their personal key, the server's global key, or automatic failover between both
+- **WHEN** an authenticated user with `allowGlobalKeys = true` visits `Settings → AI provider`, `Settings → Scoring`, or `Settings → Job search`
+- **THEN** the page displays their active key priority (`USER_FIRST` or `GLOBAL_FIRST`) and personal key state without reporting global fallback keys as `"set"` or serializing global plaintext portal field values to non-admin users

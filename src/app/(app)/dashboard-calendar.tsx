@@ -1,3 +1,4 @@
+import { verifySession } from "@/lib/auth/session";
 import { addDays, AGENDA_DAYS, dayOf, isDay, monthDays, shiftMonth, type Day } from "@/lib/calendar-view";
 import { workingHours } from "@/lib/google/availability";
 import { loadCalendar } from "@/lib/google/calendar-data";
@@ -10,6 +11,7 @@ import { CalendarCard } from "./calendar-card";
  * Google is asked on every visit, so the dashboard shows without waiting.
  */
 export async function DashboardCalendar({ date, now }: { date: unknown; now: Date }) {
+  await verifySession();
   const { timeZone } = await workingHours();
   const today = dayOf(now, timeZone);
   const start = isDay(date) ? date : today;

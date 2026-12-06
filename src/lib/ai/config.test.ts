@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { UserRole } from "@/generated/prisma/enums";
+import { runWithUserContext, withStrictTenantMode } from "@/lib/auth/user-context";
 import { encryptApiKey } from "./api-key";
-import { isAiUsable, resolveAiConfig, resolveAiConfigChain, sameServer } from "./config";
+import { isAiUsable, nonAdminAiTargetProblem, resolveAiConfig, resolveAiConfigChain, sameServer, verifyNonAdminAiTarget } from "./config";
 import { AiError } from "./errors";
-import { createProvider } from "./index";
+import { createProvider, getAiProvider } from "./index";
 
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32) } }));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
@@ -172,5 +174,39 @@ describe("sameServer", () => {
     expect(sameServer("OPENAI", "https://openrouter.ai", "http://openrouter.ai")).toBe(false);
     expect(sameServer("LMSTUDIO", "http://localhost:1234", "http://host.docker.internal:1234")).toBe(false);
     expect(sameServer("OPENAI", "https://", "https://")).toBe(false);
+  });
+});
+
+describe("non-admin SSRF and local AI guards", () => {
+  it("blocks LOCAL, LMSTUDIO, non-https schemes, loopback, RFC1918, metadata IPs, and private DNS answers for non-admins", async () => {
+    expect(nonAdminAiTargetProblem("LOCAL", "http://localhost:11434")).toContain("administrator");
+    expect(nonAdminAiTargetProblem("LMSTUDIO", "https://llm.example.com")).toContain("administrator");
+    expect(nonAdminAiTargetProblem("OPENAI", "http://api.openai.com/v1")).toContain("https://");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://127.0.0.1:8080/v1")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://169.254.169.254/latest/meta-data")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://10.0.0.5/v1")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://[::1]:8080/v1")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://host.docker.internal/v1")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://postgres:5432/v1")).toContain("private");
+    expect(nonAdminAiTargetProblem("OPENAI", "https://openrouter.ai/api/v1")).toBeNull();
+
+    // DNS rebinding check: public hostname resolving to 169.254.169.254 (EPRIVATE) is rejected!
+    const fakeRebindLookup = ((_host: string, _opts: unknown, cb: (err: Error | null, address: string, family: number) => void) => {
+      cb(Object.assign(new Error("private address"), { code: "EPRIVATE" }), "", 0);
+    }) as Parameters<typeof verifyNonAdminAiTarget>[2];
+    expect(await verifyNonAdminAiTarget("OPENAI", "https://rebind.attacker.example/v1", fakeRebindLookup)).toContain("private");
+
+    // Runtime getAiProvider blocks non-admin personal SSRF config even if imported into Settings:
+    saved.settings = {
+      provider: "OPENAI",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "llama3",
+      apiKeyEnc: encryptApiKey("sk-user"),
+    };
+    await withStrictTenantMode(async () => {
+      await expect(
+        runWithUserContext({ userId: "u-carlos", role: UserRole.USER, allowGlobalKeys: false, keyPreference: null }, () => getAiProvider()),
+      ).rejects.toThrow("https://");
+    });
   });
 });

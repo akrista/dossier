@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { isAiConfigured } from "@/lib/ai/config";
 import { findUnfinishedJobs } from "@/lib/jobs/runner";
 import { loadProfile } from "@/lib/profile-data";
@@ -23,6 +24,7 @@ const VIEW_MARK_MS = 60 * 60 * 1000;
  * publish for applications.
  */
 export default async function StartupsPage({ searchParams }: PageProps<"/startups">) {
+  await verifySession();
   const filter = startupFilterFromParams(await searchParams);
   const [profile, settings, aiReady, [running], profiles] = await Promise.all([loadProfile(), loadSettings(), isAiConfigured(), findUnfinishedJobs(STARTUPS_JOB_KEY), listProfiles()]);
   const place = placeOf(profile.basics);

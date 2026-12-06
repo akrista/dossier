@@ -182,10 +182,26 @@ const schema = z.object({
   DOSSIER_GOOGLE_CLIENT_ID: optional(z.string().trim()),
   DOSSIER_GOOGLE_CLIENT_SECRET: optional(z.string().trim()),
   // The address Dossier is reached at, e.g. https://dossier.example.com, for
-  // Google's redirect. Defaults to the address of the request that connects.
+  // Google's redirect and emailed user invitations. Defaults to the request's origin.
   DOSSIER_PUBLIC_URL: optional(
     z.url({ protocol: /^https?$/, error: "DOSSIER_PUBLIC_URL must be an http:// or https:// URL." }).transform((url) => url.replace(/\/+$/, "")),
   ),
+  // Optional instance-wide SMTP settings for sending user invitation emails from /admin.
+  DOSSIER_SMTP_HOST: optional(z.string().trim().min(1)),
+  DOSSIER_SMTP_PORT: optional(
+    z
+      .string()
+      .trim()
+      .regex(/^\d+$/, {
+        error: (issue) => `DOSSIER_SMTP_PORT must be a port number between 1 and 65535 (got "${String(issue.input)}").`,
+      })
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(65535, { error: "DOSSIER_SMTP_PORT must be between 1 and 65535." })),
+  ),
+  DOSSIER_SMTP_USER: optional(z.string().trim().min(1)),
+  // Never echo the value: it's the SMTP password.
+  DOSSIER_SMTP_PASS: optional(z.string()),
+  DOSSIER_SMTP_FROM: optional(z.string().trim().min(1)),
   // For the end-to-end tests only: sends every job source's requests to
   // <url>/<source> instead, where a fake source answers (e2e/fake-jobs.mts).
   DOSSIER_JOBS_TEST_BASE_URL: optional(

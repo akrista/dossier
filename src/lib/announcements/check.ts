@@ -3,7 +3,7 @@ import "server-only";
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
 import { RELEASES_REPOSITORY } from "@/lib/releases";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, saveGlobalSettings } from "@/lib/settings-data";
 import type { SettingsData } from "@/lib/settings";
 import { appVersion } from "@/lib/version";
 
@@ -107,15 +107,15 @@ export async function checkAnnouncements({ now = new Date(), fetchImpl = fetch, 
   globalForCheck.announcementCheckRunning = true;
   try {
     // Another page may have asked since this one's settings were read.
-    const { announcementFeed: feed } = await loadSettings();
+    const { announcementFeed: feed } = await loadGlobalSettings();
     if (!checkDue(feed, now)) return "skipped";
     const kept: AnnouncementFeed = feed ?? { items: [], etag: null, appVersion: current, nextCheckAt: now.toISOString() };
-    await saveSettings({ announcementFeed: { ...kept, nextCheckAt: secondsAfter(now, DEFAULT_WAIT_SECONDS) } });
+    await saveGlobalSettings({ announcementFeed: { ...kept, nextCheckAt: secondsAfter(now, DEFAULT_WAIT_SECONDS) } });
 
     const answer = await askBackend(kept.appVersion === current ? kept.etag : null, fetchImpl, base);
     if (answer.status === "failed") return "failed";
     const nextCheckAt = secondsAfter(now, answer.wait);
-    await saveSettings({
+    await saveGlobalSettings({
       announcementFeed:
         answer.status === "same"
           ? { ...kept, nextCheckAt }

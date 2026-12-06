@@ -25,6 +25,7 @@ export function GoogleStep({
   redirectUri,
   addressProblem,
   outcome,
+  isAdmin = true,
 }: {
   connection: GoogleConnectionView;
   client: GoogleClientView;
@@ -32,6 +33,7 @@ export function GoogleStep({
   addressProblem: "http" | "ip" | null;
   /** What came back from Google's consent page, if anything. */
   outcome: string | null;
+  isAdmin?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -87,18 +89,26 @@ export function GoogleStep({
               is sent without you pressing Send.
             </dd>
           </dl>
-          <InstructionList steps={GOOGLE_STEPS} label="Setting up Google" />
-          <div className="flex flex-col gap-2">
-            <span className="text-label font-medium">The address to paste in step 6</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <code className="rounded-control border border-line-field bg-input px-3 py-2 font-mono text-label [overflow-wrap:anywhere]">{redirectUri}</code>
-              <Button variant="secondary" size="sm" onClick={() => void copy()}>
-                {copied ? "Copied" : "Copy"}
-              </Button>
-            </div>
-            <p className="text-label text-muted">If Google says redirect_uri_mismatch, wait a few minutes and try again: a new address can take that long to work.</p>
-          </div>
-          <ClientCard initial={client} connected={false} />
+          {isAdmin ? (
+            <>
+              <InstructionList steps={GOOGLE_STEPS} label="Setting up Google" />
+              <div className="flex flex-col gap-2">
+                <span className="text-label font-medium">The address to paste in step 6</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded-control border border-line-field bg-input px-3 py-2 font-mono text-label [overflow-wrap:anywhere]">{redirectUri}</code>
+                  <Button variant="secondary" size="sm" onClick={() => void copy()}>
+                    {copied ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+                <p className="text-label text-muted">If Google says redirect_uri_mismatch, wait a few minutes and try again: a new address can take that long to work.</p>
+              </div>
+              <ClientCard initial={client} connected={false} />
+            </>
+          ) : (
+            connection.status === "not-configured" && (
+              <p className="text-sm text-muted">Ask an administrator to configure the server&apos;s Google OAuth client in Settings → Google first.</p>
+            )
+          )}
           <div className="flex flex-wrap items-center gap-3">
             {connection.status === "not-configured" ? (
               <Button aria-disabled title="Save the client ID and secret first">

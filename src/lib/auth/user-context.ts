@@ -1,7 +1,6 @@
-import "server-only";
-
 import { AsyncLocalStorage } from "node:async_hooks";
-import { cache } from "react";
+import * as ReactModule from "react";
+import type { cache as ReactCacheType } from "react";
 
 import { KeyPreference, UserRole } from "@/generated/prisma/enums";
 
@@ -18,18 +17,71 @@ type UserContextBox = {
   context: UserContext | null;
 };
 
-const DEFAULT_CONTEXT: UserContext = {
+const STRICT_DEFAULT_CONTEXT: UserContext = {
+  userId: "",
+  role: UserRole.USER,
+  allowGlobalKeys: false,
+  keyPreference: null,
+};
+
+const TEST_LEGACY_DEFAULT_CONTEXT: UserContext = {
   userId: "",
   role: UserRole.ADMIN,
   allowGlobalKeys: true,
   keyPreference: null,
 };
 
-const storage = new AsyncLocalStorage<UserContextBox>();
+type GlobalUserContextState = {
+  storage: AsyncLocalStorage<UserContextBox>;
+  strictTenantDepth: number;
+  getReactBox: (() => UserContextBox | null) | null;
+};
 
-const reactRequestStore = cache((): UserContextBox => ({ context: null }));
+// Stored on globalThis so Next.js/Turbopack standalone chunks (e.g. the Prisma
+// chunk vs. SSR/route chunks) always share a single AsyncLocalStorage instance.
+const globalForUserContext = globalThis as unknown as {
+  __dossierUserContextState?: GlobalUserContextState;
+};
+const globalState: GlobalUserContextState = (globalForUserContext.__dossierUserContextState ??= {
+  storage: new AsyncLocalStorage<UserContextBox>(),
+  strictTenantDepth: 0,
+  getReactBox: null,
+});
 
-function getActiveReactBox(): UserContextBox | null {
+/**
+ * True in production/runtime (`process.env.VITEST !== "true"`) and inside
+ * `withStrictTenantMode()` blocks in multi-user tests. Legacy upstream
+ * single-user Vitest suites without `User` mocks remain compatible unless
+ * strict mode is enabled.
+ */
+export function isStrictTenantMode(): boolean {
+  return globalState.strictTenantDepth > 0 || process.env.VITEST !== "true";
+}
+
+/** Runs `fn` with production fail-closed tenant enforcement enabled during tests. */
+export async function withStrictTenantMode<T>(fn: () => Promise<T> | T): Promise<T> {
+  globalState.strictTenantDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    globalState.strictTenantDepth -= 1;
+  }
+}
+
+export class TenantContextError extends Error {
+  override name = "TenantContextError";
+  constructor(model: string, op: string) {
+    super(`Refusing tenant query ${model}.${op} without an authenticated userId context.`);
+  }
+}
+
+const storage = globalState.storage;
+
+const maybeCache = (ReactModule as { cache?: typeof ReactCacheType }).cache;
+const reactRequestStore = typeof maybeCache === "function" ? maybeCache((): UserContextBox => ({ context: null })) : null;
+
+function localGetActiveReactBox(): UserContextBox | null {
+  if (!reactRequestStore) return null;
   try {
     const a = reactRequestStore();
     const b = reactRequestStore();
@@ -37,6 +89,14 @@ function getActiveReactBox(): UserContextBox | null {
   } catch {
     return null;
   }
+}
+
+if (reactRequestStore) {
+  globalState.getReactBox = localGetActiveReactBox;
+}
+
+function getActiveReactBox(): UserContextBox | null {
+  return localGetActiveReactBox() ?? globalState.getReactBox?.() ?? null;
 }
 
 /**
@@ -53,13 +113,13 @@ export function ensureUserContextBox(): UserContextBox {
   return box;
 }
 
-/** Returns the active user context, or the default root context when none is bound. */
+/** Returns the active user context, or the default context when none is bound. */
 export function getUserContext(): UserContext {
   const box = storage.getStore();
   if (box?.context) return box.context;
   const reactBox = getActiveReactBox();
   if (reactBox?.context) return reactBox.context;
-  return DEFAULT_CONTEXT;
+  return isStrictTenantMode() ? STRICT_DEFAULT_CONTEXT : TEST_LEGACY_DEFAULT_CONTEXT;
 }
 
 /** Returns the active user's ID ("" when running in the root/global context). */

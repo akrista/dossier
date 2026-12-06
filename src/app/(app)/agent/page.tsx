@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { loadAgentView } from "@/lib/agent/view";
 
 import { AgentScreen } from "./agent-screen";
@@ -9,6 +10,7 @@ export const metadata: Metadata = { title: "Job agent" };
 
 /** The job agent (E16-6): what it found and the drafts it prepared, waiting for a look. */
 export default async function AgentPage({ searchParams }: PageProps<"/agent">) {
+  await verifySession();
   const { tab } = await searchParams;
   // The tab is in the URL (E32-5): Drafts to review, Best finds or Skipped.
   const shown = AGENT_TABS.find((key) => key === tab) as AgentTab | undefined;

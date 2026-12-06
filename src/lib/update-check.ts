@@ -2,7 +2,7 @@ import "server-only";
 
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, saveGlobalSettings } from "@/lib/settings-data";
 import type { SettingsData } from "@/lib/settings";
 import { appVersion } from "@/lib/version";
 import { isNewer, normalizeVersion, resolveReleasesRepository, type Release } from "@/lib/releases";
@@ -54,7 +54,7 @@ export function updateStatus(release: Release | null, current = appVersion): Upd
 /** Asks for the latest release and keeps it, so the sidebar can tell the user. */
 export async function checkForUpdate(fetchImpl: typeof fetch = fetch, current = appVersion): Promise<UpdateCheck> {
   const release = await latestRelease(fetchImpl);
-  if (release) await saveSettings({ latestVersion: release.version, latestVersionUrl: release.url });
+  if (release) await saveGlobalSettings({ latestVersion: release.version, latestVersionUrl: release.url });
   return updateStatus(release, current);
 }
 
@@ -102,9 +102,9 @@ export async function checkIfNewDay({ now = new Date(), runs = dailyCheckRuns(),
   if (globalForCheck.updateCheckDay === day) return "skipped";
   globalForCheck.updateCheckDay = day;
 
-  const settings = await loadSettings();
+  const settings = await loadGlobalSettings();
   if (!settings.updateCheck || settings.updateCheckDay === day) return "skipped";
-  await saveSettings({ updateCheckDay: day });
+  await saveGlobalSettings({ updateCheckDay: day });
   await checkForUpdate(fetchImpl);
   return "checked";
 }

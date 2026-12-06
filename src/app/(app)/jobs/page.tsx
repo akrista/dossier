@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { listProfiles } from "@/lib/profiles";
 import { isAiUsable } from "@/lib/ai/config";
 import { handsOffToClaude } from "@/lib/connector/handoff";
@@ -25,6 +26,7 @@ export const metadata: Metadata = { title: "Positions" };
  * search written in the URL (?q=…) only fills in the form.
  */
 export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
+  await verifySession();
   const params = await searchParams;
   const filters = libraryFromParams(params);
   const typed = queryFromParams(params);

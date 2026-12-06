@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { AiError } from "@/lib/ai/errors";
+import { runWithUserId, withStrictTenantMode } from "@/lib/auth/user-context";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 import { cancelApplicationJobs, cancelJob, defineJob, getJob, recoverInterruptedJobs, retryJob, startJob, subscribeJob } from "./runner";
@@ -217,5 +218,38 @@ describe("the job runner", () => {
     });
     expect(await recoverInterruptedJobs()).toBe(2);
     expect(await prisma().job.count({ where: { status: "FAILED", error: "Dossier restarted before this finished. Try again." } })).toBe(2);
+  });
+
+  it("refuses cross-user cancelJob attempts without touching in-memory queues or running controllers", async () => {
+    await prisma().user.createMany({
+      data: [
+        { id: "u-alice", email: "alice@example.com", passwordHash: "h" },
+        { id: "u-bob", email: "bob@example.com", passwordHash: "h" },
+      ],
+    });
+    await withStrictTenantMode(async () => {
+      const aliceRunning = await runWithUserId("u-alice", () => startJob(gated, { name: "AliceRun", fail: "no" }));
+      const aliceQueued = await runWithUserId("u-alice", () => startJob(gated, { name: "AliceQueue", fail: "no" }));
+      await eventually(async () => {
+        const job = await runWithUserId("u-alice", () => getJob(aliceRunning));
+        expect(job?.status).toBe("RUNNING");
+      });
+
+      // Bob tries to cancel Alice's running and queued jobs -> must be a no-op!
+      await runWithUserId("u-bob", () => cancelJob(aliceQueued));
+      await runWithUserId("u-bob", () => cancelJob(aliceRunning));
+      expect((await runWithUserId("u-alice", () => getJob(aliceRunning)))?.status).toBe("RUNNING");
+      expect((await runWithUserId("u-alice", () => getJob(aliceQueued)))?.status).toBe("QUEUED");
+
+      // Alice's jobs still finish cleanly when released:
+      await release("AliceRun");
+      await eventually(async () => {
+        expect((await runWithUserId("u-alice", () => getJob(aliceQueued)))?.status).toBe("RUNNING");
+      });
+      await release("AliceQueue");
+      await eventually(async () => {
+        expect((await runWithUserId("u-alice", () => getJob(aliceQueued)))?.status).toBe("DONE");
+      });
+    });
   });
 });

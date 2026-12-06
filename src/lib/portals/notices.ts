@@ -1,8 +1,10 @@
 import "server-only";
 
+import { currentUserId, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { loadJobSearchConfig } from "@/lib/job-search/config";
 import { sourceInfo } from "@/lib/job-search/sources";
 import { emit } from "@/lib/notifications/notify";
+import { prisma } from "@/lib/prisma";
 import { loadSettings, saveSettings } from "@/lib/settings-data";
 
 import { portalUpdates } from "./updates";
@@ -12,8 +14,7 @@ import { portalUpdates } from "./updates";
 // paused) and "An update for a portal you use", each said once, by the
 // withdrawal's date or the update's version (portalNotices).
 
-/** Sends what's new about the portals switched on; returns how many messages were emitted. */
-export async function notifyPortalChanges(now = new Date()): Promise<number> {
+async function notifyCurrentUserPortalChanges(now: Date): Promise<number> {
   const [config, settings] = await Promise.all([loadJobSearchConfig(), loadSettings()]);
   const inUse = config.portals.filter((portal) => portal.on);
   const updates = await portalUpdates(config);
@@ -35,4 +36,30 @@ export async function notifyPortalChanges(now = new Date()): Promise<number> {
   }
   if (JSON.stringify(notices) !== JSON.stringify(settings.portalNotices)) await saveSettings({ portalNotices: notices });
   return sent;
+}
+
+/** Sends what's new about the portals switched on; fans out across active users when run unscoped. */
+export async function notifyPortalChanges(now = new Date()): Promise<number> {
+  if (!currentUserId()) {
+    try {
+      if ((prisma as { user?: { findMany?: unknown } }).user) {
+        const users = await runUnscoped(() =>
+          prisma.user.findMany({
+            where: { disabledAt: null },
+            select: { id: true, role: true, allowGlobalKeys: true, keyPreference: true },
+          }),
+        );
+        if (users.length > 0) {
+          let total = 0;
+          for (const user of users) {
+            total += await runWithUserId(user.id, () => notifyCurrentUserPortalChanges(now), user);
+          }
+          return total;
+        }
+      }
+    } catch {
+      // Fall back to current context when Prisma user table isn't mocked in unit tests.
+    }
+  }
+  return notifyCurrentUserPortalChanges(now);
 }

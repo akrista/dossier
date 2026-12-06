@@ -1,4 +1,4 @@
-import { getUserContext } from "@/lib/auth/user-context";
+import { getUserContext, isStrictTenantMode, TenantContextError } from "@/lib/auth/user-context";
 
 /** Models that carry a `userId` column and are strictly isolated per user. */
 export const TENANT_MODELS = new Set([
@@ -35,11 +35,49 @@ export const TENANT_MODELS = new Set([
 
 const READ_MANY_OPS = new Set(["findMany", "findFirst", "findFirstOrThrow", "count", "aggregate", "groupBy"]);
 const UNIQUE_OPS = new Set(["findUnique", "findUniqueOrThrow", "update", "delete", "upsert"]);
-const MUTATE_MANY_OPS = new Set(["updateMany", "deleteMany"]);
+const CHILD_SCOPED_UNIQUE_OPS = new Set(["findUnique", "findUniqueOrThrow", "update", "delete"]);
+const MUTATE_MANY_OPS = new Set(["updateMany", "updateManyAndReturn", "deleteMany"]);
 const CREATE_OPS = new Set(["create"]);
 const CREATE_MANY_OPS = new Set(["createMany", "createManyAndReturn"]);
 
 type AnyRecord = Record<string, unknown>;
+
+/**
+ * Child models that do not carry their own `userId` column and are isolated
+ * through their owning parent relation(s).
+ */
+export const CHILD_MODEL_RELATIONS: Record<string, (userId: string) => AnyRecord> = {
+  document: (userId) => ({ application: { userId } }),
+  documentVersion: (userId) => ({ document: { application: { userId } } }),
+  statusEvent: (userId) => ({ application: { userId } }),
+  chatMessage: (userId) => ({ application: { userId } }),
+  offer: (userId) => ({ application: { userId } }),
+  interview: (userId) => ({ application: { userId } }),
+  knownGap: (userId) => ({ application: { userId } }),
+  note: (userId) => ({ application: { userId } }),
+  experienceSkill: (userId) => ({ experience: { userId }, skill: { userId } }),
+  projectSkill: (userId) => ({ project: { userId }, skill: { userId } }),
+  postingFind: (userId) => ({ posting: { userId }, search: { userId } }),
+  agentCandidateSearch: (userId) => ({ candidate: { userId } }),
+};
+
+const SCOPED_MODELS = new Set([
+  ...TENANT_MODELS,
+  ...Object.keys(CHILD_MODEL_RELATIONS),
+  "theme",
+  "googleAccount",
+]);
+
+function appendWhereAnd(existingWhere: AnyRecord | undefined, clause: AnyRecord): AnyRecord {
+  if (!existingWhere || Object.keys(existingWhere).length === 0) return clause;
+  const existingAnd = existingWhere.AND;
+  const nextAnd = Array.isArray(existingAnd)
+    ? [...existingAnd, clause]
+    : existingAnd
+      ? [existingAnd, clause]
+      : [clause];
+  return { ...existingWhere, AND: nextAnd };
+}
 
 /**
  * Normalizes shorthand unique `where` filters (e.g. `{ key }` -> `{ userId_key: { userId, key } }`)
@@ -176,22 +214,44 @@ function scopeModelArgs(model: string, op: string, rawArgs: unknown): unknown {
     return rawArgs;
   }
 
+  if (SCOPED_MODELS.has(model) && !userId && isStrictTenantMode()) {
+    // Allow built-in theme seeding via `seedBuiltIns` even when userId is empty only if explicitly builtIn=true on upsert.
+    const isBuiltInSeed =
+      model === "theme" &&
+      op === "upsert" &&
+      rawArgs &&
+      typeof rawArgs === "object" &&
+      Boolean(((rawArgs as AnyRecord).create as AnyRecord | undefined)?.builtIn);
+    if (!isBuiltInSeed) {
+      throw new TenantContextError(model, op);
+    }
+  }
+
   if (model === "googleAccount") {
     const effectiveId = userId || "google";
     const args = rawArgs ? { ...(rawArgs as AnyRecord) } : {};
-    if (args.where && typeof args.where === "object") {
-      const where = { ...(args.where as AnyRecord) };
-      if (where.id === "google") where.id = effectiveId;
-      args.where = where;
+    if (READ_MANY_OPS.has(op) || MUTATE_MANY_OPS.has(op) || UNIQUE_OPS.has(op)) {
+      const existingWhere = (args.where as AnyRecord | undefined) ?? {};
+      args.where = { ...existingWhere, id: effectiveId };
     }
     if (args.create && typeof args.create === "object") {
       const create = { ...(args.create as AnyRecord) };
-      if (!create.id || create.id === "google") create.id = effectiveId;
+      create.id = effectiveId;
       args.create = create;
     }
-    if (args.data && typeof args.data === "object" && !Array.isArray(args.data)) {
+    if (CREATE_OPS.has(op) && args.data && typeof args.data === "object") {
       const data = { ...(args.data as AnyRecord) };
-      if (data.id === "google") data.id = effectiveId;
+      data.id = effectiveId;
+      args.data = data;
+    } else if (CREATE_MANY_OPS.has(op) && args.data) {
+      if (Array.isArray(args.data)) {
+        args.data = args.data.map((row: AnyRecord) => ({ ...row, id: effectiveId }));
+      } else if (typeof args.data === "object") {
+        args.data = { ...(args.data as AnyRecord), id: effectiveId };
+      }
+    } else if (args.data && typeof args.data === "object" && !Array.isArray(args.data)) {
+      const data = { ...(args.data as AnyRecord) };
+      if ("id" in data) data.id = effectiveId;
       args.data = data;
     }
     return args;
@@ -202,13 +262,25 @@ function scopeModelArgs(model: string, op: string, rawArgs: unknown): unknown {
     const args = rawArgs ? { ...(rawArgs as AnyRecord) } : {};
     if (READ_MANY_OPS.has(op)) {
       const accessFilter = { OR: [{ builtIn: true }, { userId }] };
-      args.where = args.where ? { AND: [args.where, accessFilter] } : accessFilter;
+      args.where = appendWhereAnd(args.where as AnyRecord | undefined, accessFilter);
       return args;
     }
     if (op === "findUnique" || op === "findUniqueOrThrow") {
       if (args.where && typeof args.where === "object") {
-        args.where = { ...(args.where as AnyRecord), OR: [{ builtIn: true }, { userId }] };
+        args.where = appendWhereAnd(args.where as AnyRecord, { OR: [{ builtIn: true }, { userId }] });
       }
+      return args;
+    }
+    if (op === "upsert") {
+      const create = (args.create as AnyRecord | undefined) ?? {};
+      if (create.builtIn) {
+        args.create = { ...create, userId: "" };
+        return args;
+      }
+      if (args.where && typeof args.where === "object") {
+        args.where = appendWhereAnd(args.where as AnyRecord, { userId, builtIn: false });
+      }
+      args.create = { ...create, userId, builtIn: false };
       return args;
     }
     if (op === "create" && args.data && typeof args.data === "object") {
@@ -228,10 +300,26 @@ function scopeModelArgs(model: string, op: string, rawArgs: unknown): unknown {
       return args;
     }
     if (op === "update" || op === "delete" || MUTATE_MANY_OPS.has(op)) {
-      args.where = { ...(args.where as AnyRecord | undefined), userId };
+      args.where = appendWhereAnd(args.where as AnyRecord | undefined, { userId, builtIn: false });
       return args;
     }
     return rawArgs;
+  }
+
+  const childRelation = CHILD_MODEL_RELATIONS[model];
+  if (childRelation) {
+    if (!userId && !isStrictTenantMode()) return rawArgs;
+    const args = rawArgs ? { ...(rawArgs as AnyRecord) } : {};
+    const relationClause = childRelation(userId);
+    if (READ_MANY_OPS.has(op) || MUTATE_MANY_OPS.has(op)) {
+      args.where = appendWhereAnd(args.where as AnyRecord | undefined, relationClause);
+      return args;
+    }
+    if (CHILD_SCOPED_UNIQUE_OPS.has(op) && args.where && typeof args.where === "object") {
+      args.where = appendWhereAnd(args.where as AnyRecord, relationClause);
+      return args;
+    }
+    return args;
   }
 
   if (!TENANT_MODELS.has(model)) return rawArgs;
@@ -293,14 +381,20 @@ export function wrapTenantClient<T extends object>(target: T): T {
       }
 
       const value = Reflect.get(obj, prop, receiver);
-      if (typeof prop === "string" && (TENANT_MODELS.has(prop) || prop === "theme" || prop === "googleAccount") && value && typeof value === "object") {
+      if (typeof prop === "string" && SCOPED_MODELS.has(prop) && value && typeof value === "object") {
         let delegateProxy = modelProxies.get(prop);
         if (!delegateProxy) {
           delegateProxy = new Proxy(value as object, {
             get(delegate, op) {
               const method = Reflect.get(delegate, op, delegate);
               if (typeof method !== "function" || typeof op !== "string") return method;
-              return (args?: unknown) => method.call(delegate, scopeModelArgs(prop, op, args));
+              return (args?: unknown) => {
+                try {
+                  return method.call(delegate, scopeModelArgs(prop, op, args));
+                } catch (error) {
+                  return Promise.reject(error);
+                }
+              };
             },
           });
           modelProxies.set(prop, delegateProxy);

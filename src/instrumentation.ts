@@ -7,9 +7,11 @@ export async function register() {
 
     const { logServerError } = await import("@/lib/log");
 
-    // Bootstrap the initial ADMIN account from DOSSIER_PASSWORD when the User table is empty.
-    const { ensureInitialAdmin } = await import("@/lib/auth/bootstrap");
+    // Bootstrap the initial ADMIN account from DOSSIER_PASSWORD when the User table is empty,
+    // and reconcile any orphaned userId = "" tenant records on existing multi-user installs.
+    const { ensureInitialAdmin, reconcileOrphanedRootData } = await import("@/lib/auth/bootstrap");
     await ensureInitialAdmin().catch((error: unknown) => logServerError("startup", error));
+    await reconcileOrphanedRootData().catch((error: unknown) => logServerError("startup", error));
 
     // A restart lifts a block on sign-ins from new browsers (#334).
     const { liftBlockOnEveryone } = await import("@/lib/auth/login-throttle");
@@ -76,7 +78,9 @@ export async function register() {
 
     // DOSSIER_JOBS_SOURCE=arbeitsagentur: the log says what that choice means (#223).
     // And, once, the job search settings from before E22-3 move into the portals' shape.
-    const { arbeitsagenturStartupNotice, loadJobSearchConfig, moveJobSettings } = await import("@/lib/job-search/config");
+    const { arbeitsagenturStartupNotice, moveJobSettings, resolveJobSearchConfig } = await import("@/lib/job-search/config");
+    const { loadGlobalSettings } = await import("@/lib/settings-data");
+    const { env } = await import("@/lib/env");
     try {
       const { loadInstalledPortals } = await import("@/lib/portals/installed");
       const { fillMatchKeys, movePastSearches } = await import("@/lib/library");
@@ -99,7 +103,7 @@ export async function register() {
       const { startArchiveSchedule } = await import("@/lib/archive");
       startArchiveSchedule();
       if (moved > 0) console.log(`Job search: moved ${moved} past searches' postings into Positions.`);
-      const notice = arbeitsagenturStartupNotice(await loadJobSearchConfig());
+      const notice = arbeitsagenturStartupNotice(resolveJobSearchConfig(await loadGlobalSettings(), env));
       if (notice) console.log(notice);
     } catch (error) {
       logServerError("job search", error);
@@ -109,10 +113,9 @@ export async function register() {
     // Then the log says what the ping sends while it's on, or how to answer
     // while nobody has.
     const { recordEnvChoice, usagePingNotice } = await import("@/lib/usage-ping");
-    const { loadSettings } = await import("@/lib/settings-data");
     try {
       await recordEnvChoice();
-      const notice = usagePingNotice(await loadSettings());
+      const notice = usagePingNotice(await loadGlobalSettings());
       if (notice) console.log(notice);
     } catch (error) {
       logServerError("usage ping", error);

@@ -5,10 +5,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 
 import { passwordFingerprint } from "@/lib/auth/session";
-import { currentUserId, ensureUserContextBox, enterUserContext, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import {
+  currentUserId,
+  isStrictTenantMode,
+  runUnscoped,
+  runWithUserId,
+  type UserContext,
+} from "@/lib/auth/user-context";
 import { deriveKey } from "@/lib/keys";
 import { prisma } from "@/lib/prisma";
-import { loadSettings } from "@/lib/settings-data";
+import { loadSettings, loadUserSettings } from "@/lib/settings-data";
 import { isPrivateHost } from "@/lib/private-host";
 
 // Sign-in for the Claude connector (#221, src/app/api/mcp): a small OAuth 2.1
@@ -34,8 +40,59 @@ const AUDIENCE = { client: "dossier-connector-client", code: "dossier-connector-
 type TokenKind = keyof typeof AUDIENCE;
 const key = (kind: TokenKind) => deriveKey(`connector-${kind}`);
 
-/** When the connector was turned on, or Claude last disconnected; null while it's off. */
+/**
+ * Returns active users' IDs when the Prisma `User` table is available;
+ * `null` in lightweight unit tests that mock `loadSettings` without Prisma.
+ */
+async function listActiveUserIds(): Promise<string[] | null> {
+  try {
+    const userDelegate = (prisma as { user?: { findMany?: unknown } }).user;
+    if (!userDelegate || typeof userDelegate.findMany !== "function") return null;
+    const users = await runUnscoped(() =>
+      prisma.user.findMany({ where: { disabledAt: null }, select: { id: true } }),
+    );
+    return users.map((u) => u.id);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether at least one active user on the instance has enabled the MCP connector. */
+export async function anyUserConnectorEnabled(): Promise<boolean> {
+  return (await connectorSince()) !== null;
+}
+
+/**
+ * When the connector was turned on, or Claude last disconnected; null while it's off.
+ * When called with a bound `userId`, checks that user's own switch; when called from
+ * unauthenticated OAuth discovery/registration/token endpoints (`userId === ""`),
+ * checks whether any active user has enabled the connector.
+ */
 export async function connectorSince(): Promise<string | null> {
+  const uid = currentUserId();
+  if (uid) {
+    return (await loadSettings()).connectorEnabledAt;
+  }
+  const activeUserIds = await listActiveUserIds();
+  if (activeUserIds && activeUserIds.length > 0) {
+    const enabledRows = await runUnscoped(() =>
+      prisma.setting.findMany({
+        where: { userId: { in: activeUserIds }, key: "connectorEnabledAt" },
+        select: { value: true },
+      }),
+    );
+    for (const row of enabledRows) {
+      if (typeof row.value === "string" && row.value.trim()) return row.value;
+      try {
+        const parsed = JSON.parse(row.value);
+        if (typeof parsed === "string" && parsed.trim()) return parsed;
+      } catch {
+        // Ignore malformed setting value
+      }
+    }
+    return null;
+  }
+  if (isStrictTenantMode()) return null;
   return (await loadSettings()).connectorEnabledAt;
 }
 
@@ -62,8 +119,30 @@ export function isClaudeRedirect(redirectUri: string): boolean {
   return allowedRedirect(redirectUri);
 }
 
-/** Other apps' callback addresses, added in Settings → MCP connector (#281). */
+/**
+ * Other apps' callback addresses, added in Settings → MCP connector (#281).
+ * For an authenticated user (`currentUserId() !== ""`), returns only their own
+ * custom redirects; for unauthenticated Dynamic Client Registration (`userId === ""`),
+ * returns the union of active connector-enabled users' custom redirects so registration
+ * succeeds before `/oauth/authorize` enforces per-user redirect ownership.
+ */
 export async function addedRedirects(): Promise<string[]> {
+  const uid = currentUserId();
+  if (uid) {
+    return (await loadSettings()).connectorRedirects;
+  }
+  const activeUserIds = await listActiveUserIds();
+  if (activeUserIds && activeUserIds.length > 0) {
+    const union = new Set<string>();
+    for (const id of activeUserIds) {
+      const settings = await loadUserSettings(id);
+      if (settings.connectorEnabledAt) {
+        for (const uri of settings.connectorRedirects) union.add(uri);
+      }
+    }
+    return [...union];
+  }
+  if (isStrictTenantMode()) return [];
   return (await loadSettings()).connectorRedirects;
 }
 
@@ -109,11 +188,15 @@ async function verify(kind: TokenKind, token: string | null | undefined): Promis
 
 /** The password and the connector's time a token was signed for: both must still hold. */
 async function stamp(uid = currentUserId()): Promise<{ pwd: string; gen: string; uid?: string } | null> {
-  if (uid && (prisma as { user?: unknown }).user) {
-    const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: uid } }));
-    if (!user || user.disabledAt !== null) return null;
-    const since = await runWithUserId(uid, () => connectorSince());
-    return since ? { pwd: passwordFingerprint(user.passwordHash), gen: since, uid } : null;
+  if (!uid && isStrictTenantMode()) return null;
+  if (uid) {
+    const activeUsers = await listActiveUserIds();
+    if (activeUsers !== null) {
+      const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: uid } }));
+      if (!user || user.disabledAt !== null) return null;
+      const since = await runWithUserId(uid, () => connectorSince());
+      return since ? { pwd: passwordFingerprint(user.passwordHash), gen: since, uid } : null;
+    }
   }
   const since = await connectorSince();
   return since ? { pwd: passwordFingerprint(), gen: since, ...(uid ? { uid } : {}) } : null;
@@ -200,27 +283,27 @@ export async function refresh({ refreshToken, clientId }: { refreshToken: string
   return tokens(clientId, String(claims.res ?? ""), current!);
 }
 
-/** Whether a bearer token lets Claude use Dossier now; the client it was issued to, if so. */
-export async function verifyAccessToken(token: string | null | undefined): Promise<{ clientId: string; userId?: string } | null> {
-  const box = ensureUserContextBox();
+/** Whether a bearer token lets Claude use Dossier now; the client and user context it was issued to, if so. */
+export async function verifyAccessToken(
+  token: string | null | undefined,
+): Promise<{ clientId: string; userId?: string; context?: UserContext } | null> {
   const claims = await verify("access", token);
-  const uid = typeof claims?.uid === "string" ? claims.uid : undefined;
+  const uid = typeof claims?.uid === "string" && claims.uid ? claims.uid : undefined;
+  if (!uid && isStrictTenantMode()) return null;
   const current = await stamp(uid);
   if (!claims || claims.scope !== SCOPE || !stillValid(claims, current)) return null;
-  if (uid && (prisma as { user?: unknown }).user) {
+  let context: UserContext | undefined;
+  if (uid && (await listActiveUserIds()) !== null) {
     const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: uid } }));
-    if (user) {
-      const ctx = {
-        userId: user.id,
-        role: user.role,
-        allowGlobalKeys: user.allowGlobalKeys,
-        keyPreference: user.keyPreference,
-      };
-      box.context = ctx;
-      enterUserContext(ctx);
-    }
+    if (!user || user.disabledAt !== null) return null;
+    context = {
+      userId: user.id,
+      role: user.role,
+      allowGlobalKeys: user.allowGlobalKeys,
+      keyPreference: user.keyPreference,
+    };
   }
-  return { clientId: String(claims.cid ?? ""), ...(uid ? { userId: uid } : {}) };
+  return { clientId: String(claims.cid ?? ""), ...(uid ? { userId: uid } : {}), ...(context ? { context } : {}) };
 }
 
 // ─── Addresses ───────────────────────────────────────────────────────────────

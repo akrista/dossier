@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cache } from "react";
 
+import { verifySession } from "@/lib/auth/session";
 import { activityTimeline } from "@/lib/activity";
 import { isAiConfigured } from "@/lib/ai/config";
 import { editsSchema, matchSchema } from "@/lib/application-data";
@@ -46,6 +47,7 @@ import { loadHistory } from "@/lib/application-history-data";
 const pullCalendar = cache((id: string) => pullInterviewEvents({ applicationId: id, signal: AbortSignal.timeout(3_000) }).catch(() => 0));
 
 export async function generateMetadata({ params }: PageProps<"/applications/[id]">): Promise<Metadata> {
+  await verifySession();
   const { id } = await params;
   await pullCalendar(id);
   const application = await loadApplication(id);
@@ -54,6 +56,7 @@ export async function generateMetadata({ params }: PageProps<"/applications/[id]
 
 /** One application (PRD §6.5): its status, tailored documents, email, posting and notes. */
 export default async function ApplicationPage({ params, searchParams }: PageProps<"/applications/[id]">) {
+  await verifySession();
   const [{ id }, { tab, start }] = await Promise.all([params, searchParams]);
   await pullCalendar(id);
   const [{ application, profile, liveProfile, sent, settings, baseThemeId, extracted, resume, letter, email, includeReferences, sections, ownSections, letterDate }, aiReady, unitJobs, refineJobs, emailJobs, timeZone, google, emails, themes, resumeJobs, letterJobs, checkJobs, prepareJobs, messageJobs, profiles, writingJobs] =

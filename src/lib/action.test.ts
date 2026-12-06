@@ -2,8 +2,9 @@ import { redirect } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { action, ActionError, publicAction } from "./action";
+import { action, ActionError, adminAction, publicAction } from "./action";
 import { getSession } from "./auth/session";
+import { withStrictTenantMode } from "./auth/user-context";
 import { messages } from "./messages";
 
 vi.mock("./auth/session", () => ({ getSession: vi.fn() }));
@@ -90,6 +91,19 @@ describe("action", () => {
     const create = action(schema, async () => redirect("/applications/1"));
     await expect(create({ name: "x" })).rejects.toMatchObject({
       digest: expect.stringContaining("NEXT_REDIRECT"),
+    });
+  });
+
+  it("rejects missing role or userId in strict mode for adminAction", async () => {
+    const runAdmin = adminAction(schema, async ({ name }) => name);
+    await expect(withStrictTenantMode(() => runAdmin({ name: "x" }))).resolves.toEqual({
+      ok: false,
+      error: messages.signedOut,
+    });
+    vi.mocked(getSession).mockResolvedValue({ ...session, userId: "u-1" });
+    await expect(withStrictTenantMode(() => runAdmin({ name: "x" }))).resolves.toEqual({
+      ok: false,
+      error: messages.forbidden,
     });
   });
 });

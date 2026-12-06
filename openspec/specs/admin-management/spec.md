@@ -7,14 +7,18 @@ Provides administrators (`role = ADMIN`) with an interface and server actions to
 ## Requirements
 
 ### Requirement: Role-based access control for administration
-The system SHALL restrict `/admin` routes, user/key management actions, and instance-level settings (nightly disk backups, release update checks, usage telemetry, and global Google OAuth client credentials) exclusively to authenticated users with `role = ADMIN`.
+The system SHALL restrict `/admin` routes, user/key management actions, and instance-level settings (nightly backups, update checks, announcements, telemetry, and Google OAuth client credentials) to `ADMIN` users, reading and writing instance settings in global scope (`userId = ""`) and writing backups under `/data/backups/<userId>/`.
 
 #### Scenario: Non-admin user accesses admin route or action
-- **WHEN** an authenticated user with `role = USER` navigates to `/admin` or invokes an admin-only Server Action
-- **THEN** the system denies access with a `403`/unauthorized error and does not expose user lists or global settings
+- **WHEN** an authenticated user with `role = USER` navigates to `/admin`, invokes an admin-only Server Action, or opens `/settings` or `/welcome`
+- **THEN** `/admin` and admin actions are denied with `403`/unauthorized, global Google client-secret forms are hidden, and host backup paths, server backup timestamps, and database disk sizes are omitted from non-admin responses
+
+#### Scenario: Admin configures instance settings and nightly backups run
+- **WHEN** an `ADMIN` user configures nightly backups, update checks, usage telemetry, or Google OAuth client credentials and the nightly backup schedule runs
+- **THEN** those settings are stored in and read from `userId = ""`, non-admin page loads never suppress daily telemetry or update checks, and nightly backups write and prune isolated JSON files under `/data/backups/<userId>/` per active user
 
 ### Requirement: Admin user lifecycle management
-The system SHALL allow an `ADMIN` user to list all users (with `lastSignInAt`, creation date, and non-draft application counts), create a user (with password or invite link and a unified key policy), update a user's `email`/username and `name`, change role, key policy, or enabled status, set a password, generate or revoke an invite link, and delete a user with their data. An administrator SHALL NOT disable, demote, or delete the last active `ADMIN` account.
+The system SHALL allow an `ADMIN` user to list, create, update, reset credentials/invites for, and delete users (removing only the target user's records, active jobs, caches, and `/data/*/<userId>/` folders), protect the last active `ADMIN`, and scope `Delete everything` strictly to the caller's own records and `/data/*/<userId>/` folders.
 
 #### Scenario: Admin creates a user with an invite link or initial password
 - **WHEN** an administrator creates a user with an email/username, role, key policy (`User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)`), and either a direct password or invite option
@@ -32,20 +36,24 @@ The system SHALL allow an `ADMIN` user to list all users (with `lastSignInAt`, c
 - **WHEN** an administrator views the users list in `/admin`
 - **THEN** each user entry displays their `lastSignInAt` status (or `"Never"`), creation date, and count of non-draft applications alongside their role and BYOK key status
 
+#### Scenario: Admin deletes a user or runs Delete everything
+- **WHEN** an administrator deletes User B in `/admin` or runs `Delete everything` on their own account in `Settings`
+- **THEN** deleting User B aborts User B's jobs and removes User B's records, caches, and `/data/*/<userB>/` directories without touching other users, and `Delete everything` removes only the invoking user's own data and `/data/*/<callerId>/` files
+
 #### Scenario: Protecting the last active administrator
 - **WHEN** an administrator attempts to delete, disable, or demote the only remaining active `ADMIN` user
 - **THEN** the system rejects the action with a clear error message
 
 ### Requirement: Admin management of global keys, priority policy, and per-user key overrides
-The system SHALL allow an `ADMIN` user to configure or clear global AI and job-search keys, select a unified per-user key policy (`User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)`) for any user without a separate `Allow global keys` toggle or `Inherit` option (defaulting global-key users to `USER_FIRST`), and directly set or clear a specific user's BYOK AI or job-search keys without revealing stored plaintext keys.
+The system SHALL allow an `ADMIN` user to configure or clear global AI, scoring (`JEV`, `DECISIONS`, `OPENROUTER`), and job-search keys, select a unified 3-option per-user key policy (`BYOK_ONLY`, `USER_FIRST`, `GLOBAL_FIRST`), and set or clear any user's BYOK keys without revealing stored plaintext secrets.
 
 #### Scenario: Admin selects a user's key policy
 - **WHEN** an administrator selects `User key only (BYOK required)`, `User key first (fallback to global)`, or `Global key first (fallback to user)` on a user card in `/admin`
 - **THEN** the system atomically updates `allowGlobalKeys` and `keyPreference` (`false`/`null`, `true`/`USER_FIRST`, or `true`/`GLOBAL_FIRST` respectively), and users with `allowGlobalKeys = true` and `keyPreference = null` default to `USER_FIRST`
 
 #### Scenario: Admin clears a stored global key
-- **WHEN** an administrator clears the global AI, JSearch, or Adzuna key in `/admin`
-- **THEN** the stored encrypted global key is removed from global settings and the Admin UI updates its key state accordingly
+- **WHEN** an administrator sets or clears a global AI, scoring, JSearch, or Adzuna key in `/admin`
+- **THEN** the stored encrypted global key in `userId = ""` is updated or removed and the Admin UI updates its key state accordingly
 
 #### Scenario: Admin sets or clears a specific user's BYOK key
 - **WHEN** an administrator assigns or clears an AI or job-search key for a target user in the Admin panel

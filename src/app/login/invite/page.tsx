@@ -18,16 +18,16 @@ export default async function InvitePage({
 }: {
   searchParams: Promise<{ token?: string }>;
 }) {
-  if (await getSession()) redirect("/");
   const { token } = await searchParams;
   const rawToken = typeof token === "string" ? token.trim() : "";
+  if (!rawToken && (await getSession())) redirect("/");
 
   const now = new Date();
   const invitedUser = rawToken
     ? await runUnscoped(() =>
         prisma.user.findUnique({
           where: { inviteTokenHash: hashInviteToken(rawToken) },
-          select: { email: true, name: true, disabledAt: true, inviteExpiresAt: true },
+          select: { email: true, name: true, passwordHash: true, disabledAt: true, inviteExpiresAt: true },
         }),
       )
     : null;
@@ -51,7 +51,12 @@ export default async function InvitePage({
           </div>
 
           {valid ? (
-            <InviteForm token={rawToken} email={invitedUser.email} initialName={invitedUser.name} />
+            <InviteForm
+              token={rawToken}
+              email={invitedUser.email}
+              initialName={invitedUser.name}
+              isPasswordReset={Boolean(invitedUser.passwordHash)}
+            />
           ) : (
             <div className="flex flex-col gap-4">
               <h1 className="font-serif text-[28px] leading-[1.15] tracking-[-0.01em]">Invitation unavailable</h1>

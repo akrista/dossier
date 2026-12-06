@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { BrandMark } from "@/components/brand-mark";
+import { isSmtpConfigured } from "@/lib/auth/invite-email";
 import { safeNextPath } from "@/lib/auth/next-path";
 import { getSession } from "@/lib/auth/session";
 import { isDesktopApp } from "@/lib/desktop";
@@ -36,12 +37,18 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           <DesktopBrowserWait next={safeNextPath(typeof next === "string" ? next : null)} expired={link === "expired"} />
         ) : (
           <>
-            <LoginForm next={typeof next === "string" ? next : undefined} keepsSession={isDesktopClient((await headers()).get("user-agent"))} />
-            <p className="text-meta leading-[1.6] text-pretty text-muted">
-              Your password is set on the server, as a hash in{" "}
-              <code className="font-mono text-label">DOSSIER_PASSWORD</code>. Forgot it? Make a new hash with{" "}
-              <code className="font-mono text-label">hash-password</code> and restart.
-            </p>
+            <LoginForm
+              next={typeof next === "string" ? next : undefined}
+              keepsSession={isDesktopClient((await headers()).get("user-agent"))}
+              canResetByEmail={isSmtpConfigured()}
+            />
+            {!isSmtpConfigured() && (
+              <p className="text-meta leading-[1.6] text-pretty text-muted">
+                Your password is set on the server, as a hash in{" "}
+                <code className="font-mono text-label">DOSSIER_PASSWORD</code>. Forgot it? Make a new hash with{" "}
+                <code className="font-mono text-label">hash-password</code> and restart, or ask an administrator for an invite link.
+              </p>
+            )}
           </>
         )}
       </div>

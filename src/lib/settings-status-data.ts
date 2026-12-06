@@ -1,6 +1,7 @@
 import "server-only";
 
 import { AiProvider, UserRole } from "@/generated/prisma/enums";
+import { isStrictTenantMode } from "@/lib/auth/user-context";
 import { verifySession } from "@/lib/auth/session";
 import { isAiConfigured, loadAiSettingsView } from "@/lib/ai/config";
 import { providerOption } from "@/lib/ai/provider-options";
@@ -8,6 +9,7 @@ import { agentSetupProblem } from "@/lib/agent/run";
 import { interruptedRunMessage } from "@/lib/agent/runs";
 import { nextAgentRun } from "@/lib/agent/schedule";
 import { listAgentSearches } from "@/lib/agent/searches";
+import { lastNightlyBackup } from "@/lib/backup-schedule";
 import { listBackups } from "@/lib/backups";
 import { isSqliteUrl } from "@/lib/database";
 import { formatDateTime } from "@/lib/dates";
@@ -23,7 +25,7 @@ import { scoringProblem } from "@/lib/scoring";
 import { loadScoringConfig } from "@/lib/scoring/config";
 import { SCORER_INFO } from "@/lib/scoring/scorers";
 import type { AgentRun, AiTest, SettingsData } from "@/lib/settings";
-import { loadSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, loadSettings } from "@/lib/settings-data";
 import { googleView, whenRan } from "@/lib/settings-views";
 import { settingsStatus, type SettingsStatus, type StatusInputs } from "@/lib/settings-status";
 import { lastKnownTimeZone } from "@/lib/time-zone";
@@ -116,9 +118,10 @@ async function googleInputs(): Promise<StatusInputs["google"]> {
 
 /** Every Settings section's status (E34-1), for the overview and the section list. */
 export async function loadSettingsStatus(now = new Date()): Promise<SettingsStatus> {
-  const [settings, session] = await Promise.all([loadSettings(), verifySession().catch(() => null)]);
+  const [settings, globalSettings, session] = await Promise.all([loadSettings(), loadGlobalSettings(), verifySession().catch(() => null)]);
+  const isAdmin = isStrictTenantMode() ? session?.role === UserRole.ADMIN : (session?.role ?? UserRole.ADMIN) === UserRole.ADMIN;
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const [ai, jobs, agent, google, scoringConfig, scoredThisMonth, channels, deliveries, backups, applications] = await Promise.all([
+  const [ai, jobs, agent, google, scoringConfig, scoredThisMonth, channels, deliveries, lastBackup, applications] = await Promise.all([
     aiInputs(settings),
     jobsInputs(),
     agentInputs(settings, now),
@@ -127,11 +130,10 @@ export async function loadSettingsStatus(now = new Date()): Promise<SettingsStat
     prisma.postingScore.count({ where: { updatedAt: { gte: monthStart } } }),
     listChannels(),
     listDeliveries(),
-    listBackups(),
+    isAdmin ? lastNightlyBackup() : listBackups().then((items) => items[0]?.modified ?? null),
     prisma.application.count({ where: { awaitingReview: false } }),
   ]);
-  const isAdmin = (session?.role ?? UserRole.ADMIN) === UserRole.ADMIN;
-  const update = isAdmin ? availableUpdate(settings) : null;
+  const update = isAdmin ? availableUpdate(globalSettings) : null;
   const roleLabel = isAdmin ? "Administrator" : "User";
   const accountLabel = session?.userEmail ? `${session.userEmail} · ${roleLabel}` : roleLabel;
   const accountMeta = session?.allowGlobalKeys === false ? "Personal keys required (BYOK)" : "Password and key policy";
@@ -147,11 +149,11 @@ export async function loadSettingsStatus(now = new Date()): Promise<SettingsStat
     connector: { on: settings.connectorEnabledAt !== null },
     account: { label: accountLabel, meta: accountMeta },
     data: {
-      nightly: settings.nightlyBackup,
+      nightly: isAdmin ? globalSettings.nightlyBackup : false,
       retentionDays: env.DOSSIER_BACKUP_RETENTION_DAYS,
-      lastBackup: backups[0]?.modified ?? null,
-      lastBackupWords: whenRan(backups[0]?.modified ?? null, now),
-      problem: settings.backupProblem,
+      lastBackup,
+      lastBackupWords: whenRan(lastBackup, now),
+      problem: isAdmin ? globalSettings.backupProblem : null,
     },
     about: { version: appVersion, update: update?.version ?? null, database: isSqliteUrl(env.DATABASE_URL) ? "SQLite" : "PostgreSQL", applications },
   });

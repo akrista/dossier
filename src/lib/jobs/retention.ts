@@ -1,9 +1,10 @@
 import "server-only";
 
 import { JobStatus } from "@/generated/prisma/enums";
+import { currentUserId, isStrictTenantMode, runUnscoped } from "@/lib/auth/user-context";
 import { logServerError } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
-import { loadSettings } from "@/lib/settings-data";
+import { loadGlobalSettings } from "@/lib/settings-data";
 
 import { removeOldZips } from "./zip-pdfs";
 
@@ -20,17 +21,35 @@ const EVERY_MS = 15 * 60 * 1000;
 
 /** Deletes finished jobs older than the retention, zips nobody downloaded and expired postings pasted for Claude (#221); returns how many jobs went. */
 export async function sweepFinishedJobs(now = new Date(), hours?: number): Promise<number> {
-  const keep = hours ?? (await loadSettings()).jobRetentionHours;
+  const keep = hours ?? (await loadGlobalSettings()).jobRetentionHours;
   const cutoff = new Date(now.getTime() - keep * HOUR_MS);
-  const { count } = await prisma.job.deleteMany({
-    where: {
-      status: { in: [JobStatus.DONE, JobStatus.FAILED] },
-      OR: [{ finishedAt: { lt: cutoff } }, { finishedAt: null, updatedAt: { lt: cutoff } }],
-    },
+  const uid = currentUserId();
+  const jobWhere = {
+    status: { in: [JobStatus.DONE, JobStatus.FAILED] },
+    OR: [{ finishedAt: { lt: cutoff } }, { finishedAt: null, updatedAt: { lt: cutoff } }],
+  };
+
+  if (uid) {
+    const { count } = await prisma.job.deleteMany({ where: jobWhere });
+    await removeOldZips(now.getTime(), uid);
+    await prisma.claudePaste.deleteMany({ where: { expiresAt: { lte: now } } });
+    return count;
+  }
+
+  return runUnscoped(async () => {
+    const { count } = await prisma.job.deleteMany({ where: jobWhere });
+    await prisma.claudePaste.deleteMany({ where: { expiresAt: { lte: now } } });
+    if (!isStrictTenantMode()) {
+      await removeOldZips(now.getTime(), "");
+    }
+    if ((prisma as { user?: { findMany?: unknown } }).user) {
+      const users = await prisma.user.findMany({ select: { id: true } });
+      for (const user of users) {
+        await removeOldZips(now.getTime(), user.id);
+      }
+    }
+    return count;
   });
-  await removeOldZips(now.getTime());
-  await prisma.claudePaste.deleteMany({ where: { expiresAt: { lte: now } } });
-  return count;
 }
 
 const globalForSweep = globalThis as unknown as { jobSweepTimer?: ReturnType<typeof setInterval> };

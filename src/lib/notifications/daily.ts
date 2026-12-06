@@ -7,7 +7,7 @@ import { quietApplications } from "@/lib/dashboard";
 import { loadDashboardApplications } from "@/lib/dashboard-data";
 import { logServerError } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, loadSettings, saveSettings } from "@/lib/settings-data";
 import { lastKnownTimeZone } from "@/lib/time-zone";
 import { availableUpdate, checkIfNewDay } from "@/lib/update-check";
 
@@ -65,13 +65,16 @@ export async function runDailyCheck(now = new Date(), { checkUpdate = () => chec
   }
 
   // A new version, once per version, while the daily update check is on (admins only).
-  if (settings.updateCheck && getUserContext().role === UserRole.ADMIN) {
-    await checkUpdate();
-    const latest = await loadSettings();
-    const update = availableUpdate(latest);
-    if (update && latest.notifiedVersion !== update.version) {
-      await saveSettings({ notifiedVersion: update.version });
-      await emit("version.new", { version: update.version, url: update.url }, now);
+  if (getUserContext().role === UserRole.ADMIN) {
+    const globalSettings = await loadGlobalSettings();
+    if (globalSettings.updateCheck) {
+      await checkUpdate();
+      const latestGlobal = await loadGlobalSettings();
+      const update = availableUpdate(latestGlobal);
+      if (update && settings.notifiedVersion !== update.version) {
+        await saveSettings({ notifiedVersion: update.version });
+        await emit("version.new", { version: update.version, url: update.url }, now);
+      }
     }
   }
   return "ran";

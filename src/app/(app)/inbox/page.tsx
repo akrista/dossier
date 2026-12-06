@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { verifySession } from "@/lib/auth/session";
 import { isAiConfigured } from "@/lib/ai/config";
 import { googleConnection } from "@/lib/google/account";
 import { applicationChoices, loadInbox } from "@/lib/google/inbox-data";
@@ -15,6 +16,7 @@ export const metadata: Metadata = { title: "Inbox" };
  * mail that couldn't be linked to an application, and recent updates.
  */
 export default async function InboxPage() {
+  await verifySession();
   const [inbox, connection, settings, aiReady, timeZone, applications] = await Promise.all([
     loadInbox(),
     googleConnection(),

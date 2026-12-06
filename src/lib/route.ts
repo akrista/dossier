@@ -3,7 +3,9 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { type NextRequest, NextResponse } from "next/server";
 
+import { UserRole } from "@/generated/prisma/enums";
 import { getSession, type Session } from "@/lib/auth/session";
+import { isStrictTenantMode, runWithUserContext } from "@/lib/auth/user-context";
 import { logServerError } from "@/lib/log";
 import { messages } from "@/lib/messages";
 
@@ -58,18 +60,31 @@ export function route<Context = unknown>(
       return NextResponse.json({ error: messages.crossOrigin }, { status: 403 });
     }
     const session = await getSession();
-    if (!session) {
+    if (!session || (isStrictTenantMode() && !session.userId)) {
       return NextResponse.json({ error: messages.signedOut }, { status: 401 });
     }
 
-    let response: Response;
-    try {
-      response = await handler(request, context, session);
-    } catch (error) {
-      unstable_rethrow(error);
-      logServerError(`${request.method} ${request.nextUrl.pathname}`, error);
-      response = NextResponse.json({ error: messages.unexpected }, { status: 500 });
-    }
+    const invoke = async () => {
+      try {
+        return await handler(request, context, session);
+      } catch (error) {
+        unstable_rethrow(error);
+        logServerError(`${request.method} ${request.nextUrl.pathname}`, error);
+        return NextResponse.json({ error: messages.unexpected }, { status: 500 });
+      }
+    };
+
+    const response = session.userId
+      ? await runWithUserContext(
+          {
+            userId: session.userId,
+            role: session.role ?? UserRole.USER,
+            allowGlobalKeys: session.allowGlobalKeys ?? false,
+            keyPreference: session.keyPreference ?? null,
+          },
+          invoke,
+        )
+      : await invoke();
     if (!response.headers.has("cache-control")) {
       try {
         response.headers.set("cache-control", "private, no-store");

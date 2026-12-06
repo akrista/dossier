@@ -38,8 +38,9 @@ export type InstalledPortal = {
 
 setPortalScopeResolver(() => getUserContext().userId);
 
-/** The installed portals as last read per user scope, for the adapters. */
-const knownByUser = new Map<string, InstalledPortal[]>();
+/** The installed portals as last read per user scope, shared across chunks on globalThis. */
+const globalForInstalled = globalThis as unknown as { __dossierInstalledPortals?: Map<string, InstalledPortal[]> };
+const knownByUser: Map<string, InstalledPortal[]> = (globalForInstalled.__dossierInstalledPortals ??= new Map());
 
 const currentKnown = (): InstalledPortal[] => knownByUser.get(getUserContext().userId) ?? [];
 
@@ -80,6 +81,12 @@ export async function installPortal(config: PortalConfig, { origin, originUrl = 
   const data = { config: config as unknown as Prisma.InputJsonValue, version: config.version, origin, originUrl, reviewed };
   await db.installedPortal.upsert({ where: { userId_id: { userId: "", id: config.id } }, create: { id: config.id, ...data }, update: data });
   await loadInstalledPortals(db);
+}
+
+/** Evicts in-memory portal caches for a deleted user. */
+export function evictUserInstalledPortals(userId: string): void {
+  knownByUser.delete(userId);
+  rememberInstalledPortals([], userId);
 }
 
 /** Removes an installed portal. What it found stays in Positions, under its id. */

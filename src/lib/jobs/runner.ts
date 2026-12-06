@@ -7,7 +7,7 @@ import { JobStatus } from "@/generated/prisma/enums";
 import { loadAiConfig } from "@/lib/ai/config";
 import { AiError } from "@/lib/ai/errors";
 import { providerOption } from "@/lib/ai/provider-options";
-import { runUnscoped, runWithUserId } from "@/lib/auth/user-context";
+import { currentUserId, isStrictTenantMode, runUnscoped, runWithUserId } from "@/lib/auth/user-context";
 import { logServerError, logServerWarning } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
 import { withoutNul } from "@/lib/without-nul";
@@ -154,8 +154,10 @@ export async function retryJob(id: string): Promise<boolean> {
   return true;
 }
 
-/** Stops a queued or running job; it ends as failed with "Cancelled.". */
+/** Stops a queued or running job owned by the active user; it ends as failed with "Cancelled.". */
 export async function cancelJob(id: string): Promise<void> {
+  const owned = await prisma.job.findUnique({ where: { id }, select: { id: true } });
+  if (!owned) return;
   const queued = state.queue.indexOf(id);
   if (queued >= 0) {
     state.queue.splice(queued, 1);
@@ -208,7 +210,8 @@ function enqueue(id: string): void {
 
 async function concurrency(): Promise<number> {
   try {
-    return providerOption((await loadAiConfig()).provider).local ? LOCAL_CONCURRENCY : HOSTED_CONCURRENCY;
+    const config = isStrictTenantMode() && !currentUserId() ? await runUnscoped(() => loadAiConfig()) : await loadAiConfig();
+    return providerOption(config.provider).local ? LOCAL_CONCURRENCY : HOSTED_CONCURRENCY;
   } catch {
     return LOCAL_CONCURRENCY;
   }

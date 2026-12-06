@@ -1,11 +1,13 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { encryptApiKey } from "@/lib/ai/api-key";
 import { ActionError } from "@/lib/action";
 import { agentSearchInputSchema, legacyAgentQuery, MAX_AGENT_SEARCHES } from "@/lib/agent/search";
 import { lockAgentSearches } from "@/lib/agent/searches";
-import { currentUserId } from "@/lib/auth/user-context";
+import { currentUserId, runUnscoped } from "@/lib/auth/user-context";
 import { EXPORT_FORMAT, EXPORT_SCHEMA_VERSION, EXPORT_SCHEMA_VERSIONS, exportSchema, INSTALL_SETTINGS, SECRET_SETTINGS, type DossierExport } from "@/lib/data-export";
 import { moveJobSettings } from "@/lib/job-search/config";
 import { moveAgentFinds } from "@/lib/agent/move-in";
@@ -158,38 +160,96 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
         tx.setting.deleteMany({ where: { key: { notIn: keptKeys } } }),
       ]);
 
-      // In with the new. The profiles first (E24-1): a file before version 13
-      // has one, made from its headline, summary and Base resume settings,
-      // and its rows say nothing of profiles, so they go to the first.
-      const profiles = data.profiles?.length ? data.profiles : [legacyProfile(data)];
+      // In with the new. Remap any incoming primary keys that already belong to
+      // another user (or built-in themes) so cross-user imports never collide,
+      // while keeping single-user round-trips byte-for-byte identical.
+      const rawProfiles = data.profiles?.length ? data.profiles : [legacyProfile(data)];
+      const remap = await buildCrossTenantRemap(tx, {
+        profiles: rawProfiles,
+        profile,
+        themes,
+        applications,
+        postings,
+        searches,
+        postingFinds: data.postingFinds,
+        agentCandidates,
+        agentSearches,
+        agentCandidateSearches: data.agentCandidateSearches ?? [],
+        startups,
+        notificationChannels: data.notificationChannels,
+      });
+      const idOf = (id: string) => remap.get(id) ?? id;
+      const remapUnitId = (unitId: string) => {
+        const colon = unitId.indexOf(":");
+        if (colon < 0) return unitId;
+        const prefix = unitId.slice(0, colon);
+        const rest = unitId.slice(colon + 1);
+        return remap.has(rest) ? `${prefix}:${remap.get(rest)!}` : unitId;
+      };
+      const remapUnits = (units: unknown) =>
+        Array.isArray(units)
+          ? units.map((u) => (u && typeof u === "object" && typeof (u as { id?: unknown }).id === "string" ? { ...u, id: remapUnitId((u as { id: string }).id) } : u))
+          : units;
+      const remapOrderJson = (raw: string | undefined) => {
+        if (!raw) return raw;
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? JSON.stringify(parsed.map((item) => (typeof item === "string" ? idOf(item) : item))) : raw;
+        } catch {
+          return raw;
+        }
+      };
+
+      const profiles = rawProfiles.map((entry) => {
+        const mappedSettings =
+          entry.settings && typeof entry.settings === "object" && !Array.isArray(entry.settings)
+            ? Object.fromEntries(
+                Object.entries(entry.settings as Record<string, string>).map(([k, v]) =>
+                  k.endsWith("Order") ? [k, remapOrderJson(v) ?? v] : [k, v],
+                ),
+              )
+            : entry.settings;
+        return { ...entry, id: idOf(entry.id), settings: mappedSettings };
+      });
       await tx.profile.createMany({ data: profiles });
       const known = new Set(profiles.map((entry) => entry.id));
       const first = [...profiles].sort((a, b) => a.sort - b.sort || a.createdAt.getTime() - b.createdAt.getTime())[0].id;
-      const own = <T extends { profileId?: string }>(row: T) => ({ ...row, profileId: row.profileId && known.has(row.profileId) ? row.profileId : first });
+      const own = <T extends { profileId?: string }>(row: T) => {
+        const mappedProfileId = row.profileId ? idOf(row.profileId) : undefined;
+        return { ...row, profileId: mappedProfileId && known.has(mappedProfileId) ? mappedProfileId : first };
+      };
 
       await tx.profileField.createMany({ data: profile.fields.filter((field) => !isOwnBasic(field.key)) });
-      await tx.skill.createMany({ data: profile.skills.map(own) });
-      await tx.language.createMany({ data: profile.languages });
-      await tx.experience.createMany({ data: profile.experience.map((entry) => own(omit(entry, "skillIds"))) });
+      const mappedSkills = profile.skills.map((skill) => own({ ...skill, id: idOf(skill.id) }));
+      const knownSkillIds = new Set(mappedSkills.map((skill) => skill.id));
+      await tx.skill.createMany({ data: mappedSkills });
+      await tx.language.createMany({ data: profile.languages.map((lang) => ({ ...lang, id: idOf(lang.id) })) });
+      await tx.experience.createMany({ data: profile.experience.map((entry) => own({ ...omit(entry, "skillIds"), id: idOf(entry.id) })) });
       await tx.experienceSkill.createMany({
-        data: profile.experience.flatMap((entry) => [...new Set(entry.skillIds)].map((skillId) => ({ experienceId: entry.id, skillId }))),
-      });
-      await tx.project.createMany({ data: profile.projects.map((entry) => own(omit(entry, "skillIds"))) });
-      await tx.projectSkill.createMany({
-        data: profile.projects.flatMap((entry) => [...new Set(entry.skillIds)].map((skillId) => ({ projectId: entry.id, skillId }))),
-      });
-      await tx.education.createMany({ data: profile.education.map(own) });
-      await tx.certification.createMany({ data: profile.certifications.map(own) });
-      await tx.customSection.createMany({ data: profile.customSections.map((section) => own(omit(section, "items"))) });
-      await tx.customItem.createMany({ data: profile.customSections.flatMap((section) => section.items.map((item) => ({ ...item, sectionId: section.id }))) });
-      await tx.publication.createMany({ data: profile.publications.map(own) });
-      await tx.reference.createMany({ data: profile.references.map(own) });
-      await tx.fact.createMany({ data: profile.facts });
-      await tx.theme.createMany({ data: themes.map((theme) => ({ ...theme, builtIn: false })) });
-      await tx.setting.createMany({
-        data: settings.filter(
-          (setting) => setting.key !== "agentQuery" && !SECRET_SETTINGS.includes(setting.key) && !INSTALL_SETTINGS.includes(setting.key) && !isProfileSetting(setting.key),
+        data: profile.experience.flatMap((entry) =>
+          [...new Set(entry.skillIds.map(idOf))].filter((skillId) => knownSkillIds.has(skillId)).map((skillId) => ({ experienceId: idOf(entry.id), skillId })),
         ),
+      });
+      await tx.project.createMany({ data: profile.projects.map((entry) => own({ ...omit(entry, "skillIds"), id: idOf(entry.id) })) });
+      await tx.projectSkill.createMany({
+        data: profile.projects.flatMap((entry) =>
+          [...new Set(entry.skillIds.map(idOf))].filter((skillId) => knownSkillIds.has(skillId)).map((skillId) => ({ projectId: idOf(entry.id), skillId })),
+        ),
+      });
+      await tx.education.createMany({ data: profile.education.map((entry) => own({ ...entry, id: idOf(entry.id) })) });
+      await tx.certification.createMany({ data: profile.certifications.map((entry) => own({ ...entry, id: idOf(entry.id) })) });
+      await tx.customSection.createMany({ data: profile.customSections.map((section) => own({ ...omit(section, "items"), id: idOf(section.id) })) });
+      await tx.customItem.createMany({
+        data: profile.customSections.flatMap((section) => section.items.map((item) => ({ ...item, id: idOf(item.id), sectionId: idOf(section.id) }))),
+      });
+      await tx.publication.createMany({ data: profile.publications.map((entry) => own({ ...entry, id: idOf(entry.id) })) });
+      await tx.reference.createMany({ data: profile.references.map((entry) => own({ ...entry, id: idOf(entry.id) })) });
+      await tx.fact.createMany({ data: profile.facts.map((fact) => ({ ...fact, id: idOf(fact.id) })) });
+      await tx.theme.createMany({ data: themes.map((theme) => ({ ...theme, id: idOf(theme.id), builtIn: false })) });
+      await tx.setting.createMany({
+        data: settings
+          .filter((setting) => setting.key !== "agentQuery" && !SECRET_SETTINGS.includes(setting.key) && !INSTALL_SETTINGS.includes(setting.key) && !isProfileSetting(setting.key))
+          .map((setting) => (setting.key === "openProfileId" ? { ...setting, value: idOf(setting.value) } : setting)),
       });
       for (const [key, value] of Object.entries(fromFile)) if (value) await tx.setting.create({ data: { key, value } });
       // A file from before version 12 has one job source and a key per source: into the portals' shape, once.
@@ -197,47 +257,64 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
 
       const themeIds = new Set((await tx.theme.findMany({ select: { id: true } })).map((theme) => theme.id));
       await tx.application.createMany({
-        data: applications.map((application) => ({
-          ...omit(application, "events", "documents", "messages", "notes", "facts", "knownGaps", "interviews", "offer", "userNote"),
-          // Its profile is one of the file's, or the first (E24-6).
-          profileId: application.profileId && known.has(application.profileId) ? application.profileId : null,
-          extracted: json(application.extracted),
-          match: json(application.match),
-          sections: json(application.sections),
-          frozen: json(application.frozen),
-          resumeFit: json(application.resumeFit),
-          messageDraft: json(application.messageDraft),
-        })),
+        data: applications.map((application) => {
+          const mappedProfileId = application.profileId ? idOf(application.profileId) : null;
+          return {
+            ...omit(application, "events", "documents", "messages", "notes", "facts", "knownGaps", "interviews", "offer", "userNote"),
+            id: idOf(application.id),
+            // Its profile is one of the file's, or the first (E24-6).
+            profileId: mappedProfileId && known.has(mappedProfileId) ? mappedProfileId : null,
+            extracted: json(application.extracted),
+            match: json(application.match),
+            sections: json(application.sections),
+            frozen: json(application.frozen),
+            resumeFit: json(application.resumeFit),
+            messageDraft: json(application.messageDraft),
+          };
+        }),
       });
       await tx.statusEvent.createMany({
-        data: applications.flatMap((application) => application.events.map((event) => ({ ...event, applicationId: application.id }))),
+        data: applications.flatMap((application) =>
+          application.events.map((event) => ({ ...event, id: idOf(event.id), applicationId: idOf(application.id) })),
+        ),
       });
       await tx.document.createMany({
         data: applications.flatMap((application) =>
-          application.documents.map((document) => ({
-            ...omit(document, "versions"),
-            applicationId: application.id,
-            units: (document.units ?? []) as Prisma.InputJsonValue,
-            trimmed: json(document.trimmed),
-            // A theme that isn't here falls back to the base theme.
-            themeId: document.themeId && themeIds.has(document.themeId) ? document.themeId : null,
-          })),
+          application.documents.map((document) => {
+            const candidateThemeId = document.themeId ? idOf(document.themeId) : null;
+            return {
+              ...omit(document, "versions"),
+              id: idOf(document.id),
+              applicationId: idOf(application.id),
+              units: remapUnits(document.units ?? []) as Prisma.InputJsonValue,
+              trimmed: json(document.trimmed),
+              // A theme that isn't here falls back to the base theme.
+              themeId: candidateThemeId && themeIds.has(candidateThemeId) ? candidateThemeId : null,
+            };
+          }),
         ),
       });
       await tx.documentVersion.createMany({
         data: applications.flatMap((application) =>
           application.documents.flatMap((document) =>
-            (document.versions ?? []).map((version) => ({ ...version, documentId: document.id, units: version.units as Prisma.InputJsonValue })),
+            (document.versions ?? []).map((version) => ({
+              ...version,
+              id: idOf(version.id),
+              documentId: idOf(document.id),
+              units: remapUnits(version.units) as Prisma.InputJsonValue,
+            })),
           ),
         ),
       });
       await tx.chatMessage.createMany({
         data: applications.flatMap((application) =>
-          application.messages.map((message) => ({ ...message, applicationId: application.id, edits: json(message.edits) })),
+          application.messages.map((message) => ({ ...message, id: idOf(message.id), applicationId: idOf(application.id), edits: json(message.edits) })),
         ),
       });
       await tx.note.createMany({
-        data: applications.flatMap((application) => application.notes.map((note) => ({ ...note, applicationId: application.id }))),
+        data: applications.flatMap((application) =>
+          application.notes.map((note) => ({ ...note, id: idOf(note.id), applicationId: idOf(application.id) })),
+        ),
       });
       // An older file's "Anything I should know?" becomes the application's first fact, as on upgrading (APP-15).
       await tx.fact.createMany({
@@ -245,84 +322,126 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
           ...(application.facts.length === 0 && application.userNote?.trim()
             ? [{ text: application.userNote.trim(), createdAt: application.createdAt, updatedAt: application.createdAt }]
             : []),
-          ...application.facts,
-        ].map((fact) => ({ ...fact, applicationId: application.id }))),
+          ...application.facts.map((fact) => ({ ...fact, id: idOf(fact.id) })),
+        ].map((fact) => ({ ...fact, applicationId: idOf(application.id) }))),
       });
       await tx.offer.createMany({
-        data: applications.flatMap((application) => (application.offer ? [{ ...application.offer, applicationId: application.id }] : [])),
+        data: applications.flatMap((application) =>
+          application.offer ? [{ ...application.offer, id: idOf(application.offer.id), applicationId: idOf(application.id) }] : [],
+        ),
       });
       await tx.interview.createMany({
-        data: applications.flatMap((application) => application.interviews.map((round) => ({ ...round, applicationId: application.id, prep: json(round.prep) }))),
+        data: applications.flatMap((application) =>
+          application.interviews.map((round) => ({ ...round, id: idOf(round.id), applicationId: idOf(application.id), prep: json(round.prep) })),
+        ),
       });
       await tx.knownGap.createMany({
-        data: applications.flatMap((application) => application.knownGaps.map((gap) => ({ ...gap, applicationId: application.id }))),
+        data: applications.flatMap((application) =>
+          application.knownGaps.map((gap) => ({ ...gap, id: idOf(gap.id), applicationId: idOf(application.id) })),
+        ),
       });
       // A posting's application that isn't in the file leaves it unlinked.
-      const applicationIds = new Set(applications.map((application) => application.id));
+      const applicationIds = new Set(applications.map((application) => idOf(application.id)));
       await tx.posting.createMany({
-        data: postings.map((posting) => ({
-          ...posting,
-          applicationId: posting.applicationId && applicationIds.has(posting.applicationId) ? posting.applicationId : null,
-          // Before version 12, a file held kept postings only: seen, and last found when kept.
-          lastFoundAt: posting.lastFoundAt ?? posting.createdAt,
-          seenAt: posting.seenAt === undefined ? posting.updatedAt : posting.seenAt,
-          mergedIntoId: null,
-        })),
+        data: postings.map((posting) => {
+          const mappedAppId = posting.applicationId ? idOf(posting.applicationId) : null;
+          return {
+            ...posting,
+            id: idOf(posting.id),
+            applicationId: mappedAppId && applicationIds.has(mappedAppId) ? mappedAppId : null,
+            // Before version 12, a file held kept postings only: seen, and last found when kept.
+            lastFoundAt: posting.lastFoundAt ?? posting.createdAt,
+            seenAt: posting.seenAt === undefined ? posting.updatedAt : posting.seenAt,
+            mergedIntoId: null,
+          };
+        }),
       });
       // The same job on another portal (E22-6), once every posting is there to point to.
-      const postingIds = new Set(postings.map((posting) => posting.id));
+      const postingIds = new Set(postings.map((posting) => idOf(posting.id)));
       for (const posting of postings) {
-        if (posting.mergedIntoId && posting.mergedIntoId !== posting.id && postingIds.has(posting.mergedIntoId)) {
-          await tx.posting.update({ where: { id: posting.id }, data: { mergedIntoId: posting.mergedIntoId } });
+        const mappedId = idOf(posting.id);
+        const mappedMerged = posting.mergedIntoId ? idOf(posting.mergedIntoId) : null;
+        if (mappedMerged && mappedMerged !== mappedId && postingIds.has(mappedMerged)) {
+          await tx.posting.update({ where: { id: mappedId }, data: { mergedIntoId: mappedMerged } });
         }
       }
       await fillMatchKeys(tx);
       // The agent's searches first: its runs are searches that point to them (E22-8).
       // A search's profile is one of the file's, or the first (E24-6).
-      await tx.agentSearch.createMany({ data: agentSearches.map((search) => ({ ...search, profileId: search.profileId && known.has(search.profileId) ? search.profileId : null })) });
-      const searchIds = new Set(agentSearches.map((search) => search.id));
-      await tx.postingSearch.createMany({
-        data: searches.map((search) => ({
-          ...search,
-          query: (search.query ?? {}) as Prisma.InputJsonValue,
-          postings: (search.postings ?? []) as Prisma.InputJsonValue,
-          portals: (search.portals ?? []) as Prisma.InputJsonValue,
-          agentSearchId: search.agentSearchId && searchIds.has(search.agentSearchId) ? search.agentSearchId : null,
-        })),
+      await tx.agentSearch.createMany({
+        data: agentSearches.map((search) => {
+          const mappedProfileId = search.profileId ? idOf(search.profileId) : null;
+          return { ...search, id: idOf(search.id), profileId: mappedProfileId && known.has(mappedProfileId) ? mappedProfileId : null };
+        }),
       });
-      const searchIdsKept = new Set(searches.map((search) => search.id));
-      await tx.postingFind.createMany({ data: data.postingFinds.filter((find) => postingIds.has(find.postingId) && searchIdsKept.has(find.searchId)) });
+      const searchIds = new Set(agentSearches.map((search) => idOf(search.id)));
+      await tx.postingSearch.createMany({
+        data: searches.map((search) => {
+          const mappedAgentSearchId = search.agentSearchId ? idOf(search.agentSearchId) : null;
+          return {
+            ...search,
+            id: idOf(search.id),
+            query: (search.query ?? {}) as Prisma.InputJsonValue,
+            postings: (search.postings ?? []) as Prisma.InputJsonValue,
+            portals: (search.portals ?? []) as Prisma.InputJsonValue,
+            agentSearchId: mappedAgentSearchId && searchIds.has(mappedAgentSearchId) ? mappedAgentSearchId : null,
+          };
+        }),
+      });
+      const searchIdsKept = new Set(searches.map((search) => idOf(search.id)));
+      await tx.postingFind.createMany({
+        data: data.postingFinds
+          .map((find) => ({ ...find, id: idOf(find.id), postingId: idOf(find.postingId), searchId: idOf(find.searchId) }))
+          .filter((find) => postingIds.has(find.postingId) && searchIdsKept.has(find.searchId)),
+      });
       // A file from before version 12 kept what each search found as JSON: into the library, once.
       await movePastSearches(tx);
       // The job agent's candidates (E16), so what it saw stays seen; a draft that isn't in the file leaves it unlinked.
       await tx.agentCandidate.createMany({
-        data: agentCandidates.map((candidate) => ({
-          ...candidate,
-          reasons: json(candidate.reasons),
-          redFlags: json(candidate.redFlags),
-          applicationId: candidate.applicationId && applicationIds.has(candidate.applicationId) ? candidate.applicationId : null,
-        })),
+        data: agentCandidates.map((candidate) => {
+          const mappedAppId = candidate.applicationId ? idOf(candidate.applicationId) : null;
+          return {
+            ...candidate,
+            id: idOf(candidate.id),
+            reasons: json(candidate.reasons),
+            redFlags: json(candidate.redFlags),
+            applicationId: mappedAppId && applicationIds.has(mappedAppId) ? mappedAppId : null,
+          };
+        }),
       });
-      const candidateIds = new Set(agentCandidates.filter((candidate) => candidate.status !== "DISMISSED").map((candidate) => candidate.id));
+      const candidateIds = new Set(agentCandidates.filter((candidate) => candidate.status !== "DISMISSED").map((candidate) => idOf(candidate.id)));
       await tx.agentCandidateSearch.createMany({
-        data: (data.agentCandidateSearches ?? []).filter((link) => candidateIds.has(link.candidateId)).map((link) => ({
-          ...link, searchId: link.searchId && searchIds.has(link.searchId) ? link.searchId : null,
-        })),
+        data: (data.agentCandidateSearches ?? [])
+          .map((link) => {
+            const mappedSearchId = link.searchId ? idOf(link.searchId) : null;
+            return {
+              ...link,
+              id: idOf(link.id),
+              candidateId: idOf(link.candidateId),
+              searchId: mappedSearchId && searchIds.has(mappedSearchId) ? mappedSearchId : null,
+            };
+          })
+          .filter((link) => candidateIds.has(link.candidateId)),
       });
       // A file from before E22-8 kept what the agent found apart from Positions: into the library, once.
       await moveAgentFinds(tx);
       // Startups (#222) with what the user did with them; an application that isn't in the file leaves one unlinked.
       await tx.startup.createMany({
-        data: startups.map((startup) => ({
-          ...startup,
-          roles: jsonList(startup.roles),
-          emails: jsonList(startup.emails),
-          links: jsonList(startup.links),
-          reasons: jsonList(startup.reasons),
-          applicationId: startup.applicationId && applicationIds.has(startup.applicationId) ? startup.applicationId : null,
-          // Scored again on the next refresh when its profile isn't in the file (E24-6).
-          profileId: startup.profileId && known.has(startup.profileId) ? startup.profileId : null,
-        })),
+        data: startups.map((startup) => {
+          const mappedAppId = startup.applicationId ? idOf(startup.applicationId) : null;
+          const mappedProfileId = startup.profileId ? idOf(startup.profileId) : null;
+          return {
+            ...startup,
+            id: idOf(startup.id),
+            roles: jsonList(startup.roles),
+            emails: jsonList(startup.emails),
+            links: jsonList(startup.links),
+            reasons: jsonList(startup.reasons),
+            applicationId: mappedAppId && applicationIds.has(mappedAppId) ? mappedAppId : null,
+            // Scored again on the next refresh when its profile isn't in the file (E24-6).
+            profileId: mappedProfileId && known.has(mappedProfileId) ? mappedProfileId : null,
+          };
+        }),
       });
       await tx.startupBlock.createMany({ data: [...new Map(startupBlocks.map((block) => [block.hash, block])).values()] });
       // The channels, each keeping the secret it had here; a new webhook gets one of its own.
@@ -330,7 +449,7 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
         data: data.notificationChannels.map((channel) => {
           const own = secrets.get(channel.id);
           const secretEnc = own && own.type === channel.type ? own.secretEnc : channel.type === "WEBHOOK" ? encryptSecret(NOTIFICATION_SECRET, newWebhookSecret()) : null;
-          return { ...channel, config: channel.config as Prisma.InputJsonValue, events: channel.events, secretEnc };
+          return { ...channel, id: idOf(channel.id), config: channel.config as Prisma.InputJsonValue, events: channel.events, secretEnc };
         }),
       });
       // The portals the user added (E23-3), as installed; one that no longer reads, or takes a built-in's id, stays out.
@@ -369,4 +488,99 @@ function legacyProfile(data: DossierExport) {
     createdAt: data.exportedAt,
     updatedAt: data.exportedAt,
   };
+}
+
+async function buildCrossTenantRemap(
+  tx: Prisma.TransactionClient,
+  incoming: {
+    profiles: readonly { id: string }[];
+    profile: DossierExport["profile"];
+    themes: DossierExport["themes"];
+    applications: DossierExport["applications"];
+    postings: DossierExport["postings"];
+    searches: DossierExport["searches"];
+    postingFinds: DossierExport["postingFinds"];
+    agentCandidates: DossierExport["agentCandidates"];
+    agentSearches: DossierExport["agentSearches"];
+    agentCandidateSearches: DossierExport["agentCandidateSearches"];
+    startups: DossierExport["startups"];
+    notificationChannels: DossierExport["notificationChannels"];
+  },
+): Promise<Map<string, string>> {
+  const remap = new Map<string, string>();
+  const check = async (ids: readonly string[], findExisting: (uniqueIds: string[]) => Promise<{ id: string }[]>) => {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return;
+    const taken = await findExisting(uniqueIds);
+    for (const { id } of taken) {
+      if (!remap.has(id)) remap.set(id, randomUUID().replace(/-/g, "").slice(0, 25));
+    }
+  };
+
+  await runUnscoped(async () => {
+    await Promise.all([
+      check(incoming.profiles.map((x) => x.id), (ids) => tx.profile.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.skills.map((x) => x.id), (ids) => tx.skill.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.languages.map((x) => x.id), (ids) => tx.language.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.experience.map((x) => x.id), (ids) => tx.experience.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.projects.map((x) => x.id), (ids) => tx.project.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.education.map((x) => x.id), (ids) => tx.education.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.certifications.map((x) => x.id), (ids) => tx.certification.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.customSections.map((x) => x.id), (ids) => tx.customSection.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(
+        incoming.profile.customSections.flatMap((s) => s.items.map((x) => x.id)),
+        (ids) => tx.customItem.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(incoming.profile.publications.map((x) => x.id), (ids) => tx.publication.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.profile.references.map((x) => x.id), (ids) => tx.reference.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(
+        [...incoming.profile.facts.map((x) => x.id), ...incoming.applications.flatMap((a) => a.facts.map((x) => x.id))],
+        (ids) => tx.fact.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(incoming.themes.map((x) => x.id), (ids) => tx.theme.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.applications.map((x) => x.id), (ids) => tx.application.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(
+        incoming.applications.flatMap((a) => a.events.map((x) => x.id)),
+        (ids) => tx.statusEvent.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.documents.map((x) => x.id)),
+        (ids) => tx.document.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.documents.flatMap((d) => (d.versions ?? []).map((x) => x.id))),
+        (ids) => tx.documentVersion.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.messages.map((x) => x.id)),
+        (ids) => tx.chatMessage.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.notes.map((x) => x.id)),
+        (ids) => tx.note.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => (a.offer ? [a.offer.id] : [])),
+        (ids) => tx.offer.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.interviews.map((x) => x.id)),
+        (ids) => tx.interview.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(
+        incoming.applications.flatMap((a) => a.knownGaps.map((x) => x.id)),
+        (ids) => tx.knownGap.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      ),
+      check(incoming.postings.map((x) => x.id), (ids) => tx.posting.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.searches.map((x) => x.id), (ids) => tx.postingSearch.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.postingFinds.map((x) => x.id), (ids) => tx.postingFind.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.agentCandidates.map((x) => x.id), (ids) => tx.agentCandidate.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.agentSearches.map((x) => x.id), (ids) => tx.agentSearch.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.agentCandidateSearches.map((x) => x.id), (ids) => tx.agentCandidateSearch.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.startups.map((x) => x.id), (ids) => tx.startup.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+      check(incoming.notificationChannels.map((x) => x.id), (ids) => tx.notificationChannel.findMany({ where: { id: { in: ids } }, select: { id: true } })),
+    ]);
+  });
+
+  return remap;
 }

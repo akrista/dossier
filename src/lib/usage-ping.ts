@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
 import type { SettingsData } from "@/lib/settings";
-import { loadSettings, saveSettings } from "@/lib/settings-data";
+import { loadGlobalSettings, saveGlobalSettings } from "@/lib/settings-data";
 import { appVersion } from "@/lib/version";
 
 // The usage ping: on each day someone signed in opens a page, the server
@@ -72,7 +72,7 @@ export function askForUsagePing(settings: Pick<SettingsData, "usagePingChoice" |
  * a later yes can't be linked.
  */
 export async function saveUsagePingChoice(choice: "on" | "off", now = new Date()): Promise<void> {
-  await saveSettings({
+  await saveGlobalSettings({
     usagePingChoice: choice,
     usagePingChoiceAt: now.toISOString(),
     usagePingChoiceText: USAGE_PING_TEXT_VERSION,
@@ -88,7 +88,7 @@ export async function saveUsagePingChoice(choice: "on" | "off", now = new Date()
  */
 export async function recordEnvChoice(fromEnv: "on" | "off" | undefined = env.DOSSIER_TELEMETRY, now = new Date()): Promise<void> {
   if (!fromEnv) return;
-  const settings = await loadSettings();
+  const settings = await loadGlobalSettings();
   const recorded = settings.usagePingChoice === fromEnv && settings.usagePingChoiceText === USAGE_PING_TEXT_VERSION;
   if (!recorded || (fromEnv === "off" && settings.usagePingId)) await saveUsagePingChoice(fromEnv, now);
 }
@@ -122,10 +122,10 @@ export async function pingIfNewDay({ now = new Date(), production = sendsFromHer
   globalForPing.usagePingDay = day;
 
   // After a restart, the database knows whether today's has gone.
-  const settings = await loadSettings();
+  const settings = await loadGlobalSettings();
   if (usagePingChoice(settings).choice !== "on" || settings.usagePingDay === day) return "skipped";
   const id = settings.usagePingId ?? randomUUID();
-  await saveSettings({ usagePingId: id, usagePingDay: day });
+  await saveGlobalSettings({ usagePingId: id, usagePingDay: day });
   return (await sendPing(id, fetchImpl)) ? "sent" : "failed";
 }
 
