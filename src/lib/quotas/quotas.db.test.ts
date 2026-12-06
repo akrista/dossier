@@ -333,8 +333,9 @@ describe("pre-flight quota enforcement and dual-key failover", () => {
     expect(requests[0].headers.get("authorization")).toBe("Bearer or-global");
 
     const latest = await runUnscoped(() =>
-      prisma().aiUsage.findMany({ where: { userId: "alice" }, orderBy: { createdAt: "desc" } }),
+      prisma().aiUsage.findMany({ where: { userId: "alice", model: "openai/gpt-6-luna" } }),
     );
+    expect(latest).toHaveLength(1);
     expect(latest[0].keySource).toBe(KeySource.GLOBAL);
   });
 

@@ -23,14 +23,14 @@ async function upgradePostgres(value: string | null): Promise<Upgraded> {
     await db.query("BEGIN");
     await db.query("CREATE SCHEMA agent_search_upgrade_test");
     await db.query("SET LOCAL search_path TO agent_search_upgrade_test");
-    await db.query('CREATE TABLE "Setting" ("key" text PRIMARY KEY, "value" text)');
+    await db.query('CREATE TABLE "Setting" ("userId" text NOT NULL DEFAULT \'\', "key" text, "value" text, PRIMARY KEY ("userId", "key"))');
     await db.query('CREATE TABLE "AgentCandidate" ("id" text PRIMARY KEY)');
-    if (value !== null) await db.query('INSERT INTO "Setting" VALUES ($1, $2)', ["agentQuery", value]);
-    await db.query('INSERT INTO "Setting" VALUES ($1, $2)', ["jsearchKeyEnc", "untouched"]);
+    if (value !== null) await db.query('INSERT INTO "Setting" ("key", "value") VALUES ($1, $2)', ["agentQuery", value]);
+    await db.query('INSERT INTO "Setting" ("key", "value") VALUES ($1, $2)', ["jsearchKeyEnc", "untouched"]);
     await db.query(await readFile("prisma/migrations/20261108140000_agent_searches/migration.sql", "utf8"));
     return {
       searches: (await db.query('SELECT * FROM "AgentSearch"')).rows,
-      settings: (await db.query('SELECT * FROM "Setting"')).rows,
+      settings: (await db.query('SELECT "key", "value" FROM "Setting"')).rows,
       attributions: (await db.query('SELECT * FROM "AgentCandidateSearch"')).rows,
     };
   } finally {
