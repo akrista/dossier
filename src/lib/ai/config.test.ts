@@ -3,16 +3,19 @@ import { describe, expect, it, vi } from "vitest";
 import { UserRole } from "@/generated/prisma/enums";
 import { runWithUserContext, withStrictTenantMode } from "@/lib/auth/user-context";
 import { encryptApiKey } from "./api-key";
-import { isAiUsable, nonAdminAiTargetProblem, resolveAiConfig, resolveAiConfigChain, sameServer, verifyNonAdminAiTarget } from "./config";
+import { isAiUsable, loadAiSettingsConfig, loadAiSettingsView, nonAdminAiTargetProblem, resolveAiConfig, resolveAiConfigChain, sameServer, verifyNonAdminAiTarget } from "./config";
 import { AiError } from "./errors";
 import { createProvider, getAiProvider } from "./index";
 
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32) } }));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
-const saved = vi.hoisted(() => ({ settings: { provider: null, baseUrl: null, model: null, apiKeyEnc: null } as Record<string, unknown> }));
+const saved = vi.hoisted(() => ({
+  settings: { provider: null, baseUrl: null, model: null, apiKeyEnc: null } as Record<string, unknown>,
+  globalSettings: null as Record<string, unknown> | null,
+}));
 vi.mock("@/lib/settings-data", () => ({
   loadSettings: async () => saved.settings,
-  loadGlobalSettings: async () => saved.settings,
+  loadGlobalSettings: async () => saved.globalSettings ?? saved.settings,
 }));
 
 const noEnv = {} as Parameters<typeof resolveAiConfig>[1];
@@ -208,5 +211,38 @@ describe("non-admin SSRF and local AI guards", () => {
         runWithUserContext({ userId: "u-carlos", role: UserRole.USER, allowGlobalKeys: false, keyPreference: null }, () => getAiProvider()),
       ).rejects.toThrow("https://");
     });
+  });
+});
+
+describe("loadAiSettingsConfig", () => {
+  it("selects the user's saved personal key on Settings → AI provider even when keyPreference is GLOBAL_FIRST", async () => {
+    saved.globalSettings = {
+      provider: "OPENAI",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+      apiKeyEnc: encryptApiKey("sk-or-v1-revoked5518"),
+    };
+    saved.settings = {
+      provider: "OPENAI",
+      baseUrl: null,
+      model: null,
+      apiKeyEnc: encryptApiKey("sk-or-v1-valid0079d4"),
+      aiTest: null,
+    };
+    try {
+      await runWithUserContext(
+        { userId: "u-admin", role: UserRole.ADMIN, allowGlobalKeys: true, keyPreference: "GLOBAL_FIRST" },
+        async () => {
+          const cfg = await loadAiSettingsConfig();
+          expect(cfg.apiKey).toBe("sk-or-v1-valid0079d4");
+          expect(cfg.keySource).toBe("USER");
+          const view = await loadAiSettingsView();
+          expect(view.keyEnding).toBe("79d4");
+          expect(view.keyState).toBe("set");
+        },
+      );
+    } finally {
+      saved.globalSettings = null;
+    }
   });
 });

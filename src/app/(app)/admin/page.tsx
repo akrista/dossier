@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 
 import { verifyAdminSession } from "@/lib/auth/session";
 
-import { AdminScreen, adminTabFromParam } from "./admin-screen";
+import { AdminScreen } from "./admin-screen";
 import { loadAdminDashboardData } from "./data";
+import { adminTabFromParam } from "./tabs";
 
 export const metadata: Metadata = { title: "Admin" };
 
