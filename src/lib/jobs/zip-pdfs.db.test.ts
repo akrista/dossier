@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -52,7 +52,10 @@ describe("zipPdfsJob (E10-5)", () => {
     expect(renderPdf).toHaveBeenCalledWith("/print/resume/a1");
     expect(renderPdf).toHaveBeenCalledWith("/print/letter/a3");
 
-    const zip = unzipSync(await readFile(path.join(dataDir.path, "downloads", result.file)));
+    const zipPath = path.join(dataDir.path, "downloads", result.file);
+    expect((await stat(path.join(dataDir.path, "downloads"))).mode & 0o777).toBe(0o700);
+    expect((await stat(zipPath)).mode & 0o777).toBe(0o600);
+    const zip = unzipSync(await readFile(zipPath));
     expect(Object.keys(zip).sort()).toEqual([
       "Ledgerly/Jane Doe – Ledgerly – Cover letter.pdf",
       "Ledgerly/Jane Doe – Ledgerly – Resume (2).pdf",
@@ -63,6 +66,24 @@ describe("zipPdfsJob (E10-5)", () => {
     expect(new TextDecoder().decode(zip["Ledgerly/Jane Doe – Ledgerly – Resume.pdf"])).toBe("%PDF /print/resume/a1");
     expect(steps).toEqual(["Rendering 5 documents", ...[1, 2, 3, 4, 5].map((n) => `Rendered ${n} of 5`), "Zipping"]);
     expect(await countTailoredDocuments()).toBe(5);
+  });
+
+  it("creates per-user download folders with 0700 mode and zip files with 0600 mode", async () => {
+    const { runUnscoped, runWithUserId } = await import("@/lib/auth/user-context");
+    await runUnscoped(async () => {
+      await prisma().user.create({ data: { id: "alice", email: "alice@example.com", role: "USER", allowGlobalKeys: false } });
+    });
+    const result = await runWithUserId("alice", async () => {
+      await prisma().application.create({
+        data: { id: "alice-a1", company: "AliceCorp", role: "Engineer", documents: { create: { kind: "RESUME", units: [] } } },
+      });
+      return zipPdfsJob.run({}, context);
+    });
+    const userDir = path.join(dataDir.path, "downloads", "alice");
+    const zipPath = path.join(userDir, result.file);
+    expect((await stat(path.join(dataDir.path, "downloads"))).mode & 0o777).toBe(0o700);
+    expect((await stat(userDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(zipPath)).mode & 0o777).toBe(0o600);
   });
 
   it("clears out zips nobody collected", async () => {

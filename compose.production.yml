@@ -28,6 +28,15 @@ services:
   app:
     image: ${DOSSIER_IMAGE:-ghcr.io/akrista/dossier:latest}
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /app/.next/cache:uid=1000,gid=1000,mode=0700,size=128m
     depends_on:
       db:
         condition: service_healthy

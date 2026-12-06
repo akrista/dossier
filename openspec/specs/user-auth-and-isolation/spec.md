@@ -48,7 +48,7 @@ The system SHALL allow an invited user with a valid, unexpired invite token to s
 - **THEN** the system issues a separate time-limited reset token without invalidating the administrator's pending 7-day invite token
 
 ### Requirement: Strict per-user data isolation
-The system SHALL isolate all user-owned database records, child relational records, PDF print renders, held downloads, `/data` backup and download directories, MCP sessions, exports, imports, browser draft storage, and user settings by `userId` so each user can only access or mutate their own data plus built-in themes (`builtIn = true`).
+The system SHALL isolate all user-owned database records, child relational records, PDF print renders, held downloads, `/data` backup and download directories (created with `0700` directory and `0600` file permissions), MCP sessions, exports, imports, browser draft storage, and user settings by `userId` so each user can only access or mutate their own data plus built-in themes (`builtIn = true`).
 
 #### Scenario: User queries or mutates data across async boundaries
 - **WHEN** an authenticated user loads any `(app)` page (via SSR or client-side navigation), prints or downloads PDFs, runs Server Actions, connects Gmail/Calendar, uses the MCP connector, or exports/imports data
@@ -61,6 +61,10 @@ The system SHALL isolate all user-owned database records, child relational recor
 #### Scenario: Shared browser tab sign-out isolates unsaved application drafts
 - **WHEN** User A starts an unsaved application draft on `/new`, signs out in the same browser tab, and User B signs in and opens `/new`
 - **THEN** User B starts with an empty `/new` form and cannot see User A's unsaved browser draft
+
+#### Scenario: Backup and download archives use owner-only filesystem permissions
+- **WHEN** the system writes a backup JSON file under `/data/backups/<userId>/` or a PDF zip under `/data/downloads/<userId>/`
+- **THEN** parent directories are created with mode `0700` and archive files are written with mode `0600` so other host users and processes cannot read them
 
 ### Requirement: Self-service account management
 The system SHALL provide an authenticated `Settings → Account` section (`?section=account`) where any user can view their read-only login identifier (`email`/username), role, and key policy, update their own display name (`User.name`), and change their own password by providing their current password and a new password of at least 8 characters.

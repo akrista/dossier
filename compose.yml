@@ -17,14 +17,11 @@ x-base: &base
     - ${SERVICE_PROFILE:-app}
   logging: *default-logging
   restart: unless-stopped
+  init: true
   security_opt:
     - no-new-privileges:true
   cap_drop:
     - ALL
-  cap_add:
-    - CHOWN
-    - SETUID
-    - SETGID
   networks:
     - proxy
     - database
@@ -43,10 +40,13 @@ services:
     <<: *base
     image: ${DOSSIER_IMAGE:-ghcr.io/akrista/dossier:latest}
     container_name: dossier
-    env_file: .env
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /app/.next/cache:uid=1000,gid=1000,mode=0700,size=128m
     environment:
       PORT: '3000'
-      DATABASE_URL: postgresql://${DB_USER}:${PASSWORD}@${DB_HOST:-postgis}:${PORT:-5432}/${DB_NAME:-dossier}
+      DATABASE_URL: postgresql://${DB_USER}:${PASSWORD}@${DB_HOST:-postgis}:${DB_PORT:-${PORT:-5432}}/${DB_NAME:-dossier}
       DOSSIER_PASSWORD: ${DOSSIER_PASSWORD}
       DOSSIER_SECRET: ${DOSSIER_SECRET}
       TZ: ${TZ:-America/Caracas}

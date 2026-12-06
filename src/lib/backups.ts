@@ -1,6 +1,6 @@
 import "server-only";
 
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { currentUserId, isStrictTenantMode } from "@/lib/auth/user-context";
@@ -49,11 +49,16 @@ function backupFileName(reason: BackupReason, now: Date): string {
 
 /** Writes an export of the active user's data to their backups folder; returns the file's name. */
 export async function writeBackup(reason: BackupReason, now = new Date(), userId = currentUserId()): Promise<string> {
+  const root = backupsRootDir();
   const dir = backupsDir(userId);
   const data = await buildExport(prisma, { now });
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(root, 0o700);
+  if (dir !== root) await chmod(dir, 0o700);
   const name = backupFileName(reason, now);
-  await writeFile(path.join(dir, name), JSON.stringify(data, null, 2));
+  const filePath = path.join(dir, name);
+  await writeFile(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  await chmod(filePath, 0o600);
   return name;
 }
 

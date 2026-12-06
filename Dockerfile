@@ -69,24 +69,37 @@ ENV NODE_ENV=production \
     CHECKPOINT_DISABLE=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
+    HOME=/tmp \
     DOSSIER_DATA_DIR=/data
 # Chromium for PDFs with its system libraries and fonts, matching the app's
-# playwright-core, as in the dev image. Its CLI is only mounted for this.
+# playwright-core, plus tini as PID 1 reaper; strip runtime package managers.
 RUN --mount=type=bind,from=deps,source=/app/node_modules/playwright-core,target=/tmp/playwright-core \
   node /tmp/playwright-core/cli.js install --with-deps --only-shell chromium \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends tini \
+  && rm -rf /var/lib/apt/lists/* \
+    /usr/local/lib/node_modules/npm \
+    /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm \
+    /usr/local/bin/npx \
+    /usr/local/bin/corepack \
+    /usr/local/bin/yarn \
+    /usr/local/bin/yarnpkg \
+    /usr/local/bin/pnpm \
+    /usr/local/bin/pnpx \
+    /opt/yarn-*
 COPY --from=build /tools ./tools
-# On the PATH, so `docker run --rm -it ghcr.io/aientech/dossier hash-password` works.
+# On the PATH, so `docker run --rm -it ghcr.io/akrista/dossier hash-password` works.
 RUN ln -s /app/tools/hash-password.mjs /usr/local/bin/hash-password
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+COPY docker/start.sh ./start.sh
 # Backups and export zips (mount a volume here); the server's own cache.
 RUN mkdir -p /data .next/cache && chown node:node /data .next/cache
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
-COPY docker/start.sh ./start.sh
+ENTRYPOINT ["/usr/bin/tini", "--"]
 # Migrations, the seed, then the server (E12-3).
 CMD ["./start.sh"]
