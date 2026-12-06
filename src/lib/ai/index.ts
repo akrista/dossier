@@ -1,6 +1,7 @@
 import "server-only";
 
-import { AiProvider } from "@/generated/prisma/enums";
+import { AiProvider, KeySource } from "@/generated/prisma/enums";
+import { checkQuota } from "@/lib/quotas";
 import { recordUsage } from "@/lib/usage-data";
 
 import { isNonAdminAiCaller, loadAiConfigChain, verifyNonAdminAiTarget, type AiConfig } from "./config";
@@ -77,25 +78,71 @@ export class FailoverAIProvider implements AIProvider {
   }
 }
 
+class QuotaGatedAIProvider implements AIProvider {
+  readonly kind: AIProvider["kind"];
+  readonly model: string | null;
+
+  constructor(
+    private readonly inner: AIProvider,
+    private readonly keySource: KeySource,
+    private readonly baseUrl: string,
+  ) {
+    this.kind = inner.kind;
+    this.model = inner.model;
+  }
+
+  complete(request: CompletionRequest): Promise<string>;
+  complete<T>(request: JsonCompletionRequest<T>): Promise<T>;
+  async complete<T>(request: CompletionRequest | JsonCompletionRequest<T>): Promise<string | T> {
+    if (request.task !== "connection-check") {
+      const quota = await checkQuota({
+        keySource: this.keySource,
+        target: { kind: "ai", provider: this.kind, baseUrl: this.baseUrl },
+      });
+      if (!quota.allowed) {
+        throw new AiError("rate-limited", quota.message, "quota-ledger");
+      }
+    }
+    return (this.inner.complete as (req: typeof request) => Promise<string | T>)(request);
+  }
+
+  listModels(signal?: AbortSignal): Promise<string[]> {
+    return this.inner.listModels(signal);
+  }
+
+  test(signal?: AbortSignal): Promise<{ model: string; latencyMs: number }> {
+    return this.inner.test(signal);
+  }
+}
+
 /**
  * A provider for `config`, keeping each answer's tokens for the Usage screen.
  * A saved key that can't be read stops hosted providers with a clear message.
  */
 export function createProvider(config: AiConfig): AIProvider {
   const { provider, baseUrl, model, apiKey, apiKeyProblem, timeoutMs, openrouterDataCollection } = config;
+  const keySource = config.keySource ?? (config.fromGlobal ? KeySource.GLOBAL : KeySource.USER);
+  const sink = (entry: Parameters<typeof recordUsage>[0]) => recordUsage({ ...entry, keySource });
   if (apiKeyProblem && providerOption(provider).apiKey) throw AiError.config(apiKeyProblem);
+  let inner: AIProvider;
   switch (provider) {
     case AiProvider.LOCAL:
-      return new LocalProvider(baseUrl, model, timeoutMs, recordUsage);
+      inner = new LocalProvider(baseUrl, model, timeoutMs, sink);
+      break;
     case AiProvider.OPENAI:
-      return new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs, recordUsage, { dataCollection: openrouterDataCollection });
+      inner = new OpenAICompatibleProvider("OPENAI", baseUrl, apiKey, model, timeoutMs, sink, { dataCollection: openrouterDataCollection });
+      break;
     case AiProvider.ANTHROPIC:
-      return new AnthropicProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
+      inner = new AnthropicProvider(baseUrl, apiKey, model, timeoutMs, sink);
+      break;
     case AiProvider.MISTRAL:
-      return new MistralProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
+      inner = new MistralProvider(baseUrl, apiKey, model, timeoutMs, sink);
+      break;
     case AiProvider.LMSTUDIO:
-      return new LmStudioProvider(baseUrl, apiKey, model, timeoutMs, recordUsage);
+      inner = new LmStudioProvider(baseUrl, apiKey, model, timeoutMs, sink);
+      break;
   }
+  return new QuotaGatedAIProvider(inner, keySource, baseUrl);
 }
 
 /**

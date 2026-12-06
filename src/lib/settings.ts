@@ -142,6 +142,50 @@ const dailyNoteSchema = z.object({
 });
 export type DailyNote = z.infer<typeof dailyNoteSchema>;
 
+/** Optional cap per job-search portal, in searches per UTC day or calendar month. */
+export const portalQuotaCapSchema = z.object({
+  dailySearches: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  monthlySearches: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+});
+export type PortalQuotaCap = z.output<typeof portalQuotaCapSchema>;
+
+/**
+ * Quota policy shared across personal BYOK caps (`byokQuotas`), global server pool caps
+ * (`globalPoolQuotas`), default per-user shared-key allowances (`defaultUserShareQuotas`),
+ * and per-user admin overrides (`User.globalQuotaOverride`). Null fields mean unlimited.
+ */
+export const quotaPolicySchema = z.object({
+  aiDailyTokens: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  aiMonthlyTokens: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  scoringDailyCalls: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  scoringMonthlyCalls: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  portalDailySearches: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  portalMonthlySearches: z.number().int().min(1).max(1_000_000_000).nullable().catch(null).default(null),
+  portals: z.record(z.string(), portalQuotaCapSchema).catch({}).default({}),
+});
+export type QuotaPolicy = z.output<typeof quotaPolicySchema>;
+
+export function hasAnyQuotaCap(policy: QuotaPolicy | null | undefined): boolean {
+  if (!policy) return false;
+  if (
+    policy.aiDailyTokens !== null ||
+    policy.aiMonthlyTokens !== null ||
+    policy.scoringDailyCalls !== null ||
+    policy.scoringMonthlyCalls !== null ||
+    policy.portalDailySearches !== null ||
+    policy.portalMonthlySearches !== null
+  ) {
+    return true;
+  }
+  return Object.values(policy.portals).some((cap) => cap.dailySearches !== null || cap.monthlySearches !== null);
+}
+
+export function parseQuotaPolicy(raw: unknown): QuotaPolicy | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const parsed = quotaPolicySchema.safeParse(raw);
+  return parsed.success && hasAnyQuotaCap(parsed.data) ? parsed.data : null;
+}
+
 const settingsSchema = z.object({
   // AI provider (SET-1). Null means "not set in the app": fall back to the
   // DOSSIER_AI_* environment variables, then to the built-in defaults.
@@ -154,6 +198,12 @@ const settingsSchema = z.object({
   openrouterDataCollection: z.enum(OPENROUTER_DATA_COLLECTION).nullable().catch(null),
   /** Default key priority for users who may use global keys: user's BYOK key first, or global key first. */
   keyPreference: z.enum(KeyPreference).catch(KeyPreference.USER_FIRST),
+  /** Optional personal plan caps configured by the user for their own BYOK keys. */
+  byokQuotas: json(quotaPolicySchema).nullable().catch(null),
+  /** Instance-wide shared global pool caps configured by an administrator (`userId = ""`). */
+  globalPoolQuotas: json(quotaPolicySchema).nullable().catch(null),
+  /** Default per-user shared-key caps configured by an administrator (`userId = ""`). */
+  defaultUserShareQuotas: json(quotaPolicySchema).nullable().catch(null),
   /** How long one AI request may take, in seconds (public issue 118); null for DOSSIER_AI_TIMEOUT_SECONDS's, or the provider's own. */
   aiTimeoutSeconds: z.coerce.number().int().min(AI_TIMEOUT_LIMITS.min).max(AI_TIMEOUT_LIMITS.max).nullable().catch(null),
   creativity: z.enum(Creativity).catch(Creativity.BALANCED),
@@ -276,6 +326,14 @@ const settingsSchema = z.object({
   googleClientId: z.string().nullable().catch(null),
   /** Encrypted like the API keys (GOOGLE_CLIENT_SECRET); never sent to the client. */
   googleClientSecretEnc: z.string().nullable().catch(null),
+  // Invite and password-reset SMTP (userId = ""). Null means "not set in the app":
+  // DOSSIER_SMTP_* environment variables decide.
+  smtpHost: z.string().trim().min(1).max(255).nullable().catch(null),
+  smtpPort: z.coerce.number().int().min(1).max(65535).nullable().catch(null),
+  smtpUser: z.string().trim().min(1).max(255).nullable().catch(null),
+  /** Encrypted with SMTP_KEY; never sent to the client or included in exports. */
+  smtpPassEnc: z.string().nullable().catch(null),
+  smtpFrom: z.string().trim().min(1).max(320).nullable().catch(null),
   /** Read replies from Gmail. */
   gmailRead: flag(true),
   /** Which mail the inbox check reads: only threads Dossier knows and company domains, or every new mail. */

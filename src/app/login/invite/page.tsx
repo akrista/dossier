@@ -23,20 +23,32 @@ export default async function InvitePage({
   if (!rawToken && (await getSession())) redirect("/");
 
   const now = new Date();
-  const invitedUser = rawToken
+  const tokenHash = rawToken ? hashInviteToken(rawToken) : "";
+  const byInvite = tokenHash
     ? await runUnscoped(() =>
         prisma.user.findUnique({
-          where: { inviteTokenHash: hashInviteToken(rawToken) },
+          where: { inviteTokenHash: tokenHash },
           select: { email: true, name: true, passwordHash: true, disabledAt: true, inviteExpiresAt: true },
         }),
       )
     : null;
+  const inviteValid =
+    Boolean(byInvite && byInvite.disabledAt === null && byInvite.inviteExpiresAt !== null && byInvite.inviteExpiresAt > now);
 
-  const valid =
-    invitedUser &&
-    invitedUser.disabledAt === null &&
-    invitedUser.inviteExpiresAt !== null &&
-    invitedUser.inviteExpiresAt > now;
+  const byReset =
+    tokenHash && !inviteValid
+      ? await runUnscoped(() =>
+          prisma.user.findUnique({
+            where: { resetTokenHash: tokenHash },
+            select: { email: true, name: true, passwordHash: true, disabledAt: true, resetExpiresAt: true },
+          }),
+        )
+      : null;
+  const resetValid =
+    Boolean(byReset && byReset.disabledAt === null && byReset.resetExpiresAt !== null && byReset.resetExpiresAt > now);
+
+  const matchedUser = inviteValid ? byInvite : resetValid ? byReset : null;
+  const isPasswordReset = resetValid || Boolean(matchedUser?.passwordHash);
 
   return (
     <main className="grid min-h-screen bg-surface min-[960px]:grid-cols-2">
@@ -50,12 +62,12 @@ export default async function InvitePage({
             </div>
           </div>
 
-          {valid ? (
+          {matchedUser ? (
             <InviteForm
               token={rawToken}
-              email={invitedUser.email}
-              initialName={invitedUser.name}
-              isPasswordReset={Boolean(invitedUser.passwordHash)}
+              email={matchedUser.email}
+              initialName={matchedUser.name}
+              isPasswordReset={isPasswordReset}
             />
           ) : (
             <div className="flex flex-col gap-4">

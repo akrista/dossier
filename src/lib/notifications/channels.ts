@@ -1,9 +1,14 @@
 import { z } from "zod";
 
+import { isPrivateHost } from "@/lib/private-host";
+
 import type { EventName } from "./events";
 
 // Where notifications go (E26-2, #417): three types of channel, each with its
 // settings and its one secret. Shared by the server and Settings → Notifications.
+
+export const PRIVATE_NOTIFICATION_TARGET_MESSAGE =
+  "Notification targets for standard users cannot point to local, private, or internal network addresses.";
 
 export const CHANNEL_TYPES = ["EMAIL", "WEBHOOK", "NTFY"] as const;
 export type ChannelType = (typeof CHANNEL_TYPES)[number];
@@ -59,6 +64,29 @@ export function channelSummary(type: ChannelType, config: ChannelConfig): string
   if (type === "WEBHOOK") return (config as WebhookConfig).url;
   const { server, topic } = config as NtfyConfig;
   return `${server.replace(/\/+$/, "")}/${topic}`;
+}
+
+/** Extracts the outbound hostname configured on a notification channel. */
+export function channelTargetHostname(type: ChannelType, config: ChannelConfig): string | null {
+  if (type === "EMAIL") {
+    const host = (config as EmailConfig).host.trim();
+    return host || null;
+  }
+  const rawUrl = type === "WEBHOOK" ? (config as WebhookConfig).url : (config as NtfyConfig).server;
+  const parsed = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
+  return parsed ? parsed.hostname : null;
+}
+
+/**
+ * Synchronous private-network check for non-admin notification targets.
+ * Rejects loopback, RFC1918, link-local/metadata, CGNAT, single-label Docker hosts, and `.local`/`.internal` domains.
+ */
+export function nonAdminChannelTargetProblem(type: ChannelType, config: ChannelConfig): string | null {
+  const hostname = channelTargetHostname(type, config);
+  if (!hostname || isPrivateHost(hostname)) {
+    return PRIVATE_NOTIFICATION_TARGET_MESSAGE;
+  }
+  return null;
 }
 
 /** A channel as Settings shows it: never its secret. */

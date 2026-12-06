@@ -1,19 +1,64 @@
 import "server-only";
 
 import { createHmac } from "node:crypto";
+import { isIP, type LookupFunction } from "node:net";
 
 import nodemailer from "nodemailer";
+import { Agent, fetch as undiciFetch } from "undici";
 
+import { UserRole } from "@/generated/prisma/enums";
+import { getUserContext, isStrictTenantMode } from "@/lib/auth/user-context";
+import { guardedLookup, isPublicAddress } from "@/lib/posting-fetch";
 import { appVersion } from "@/lib/version";
 
-import type { ChannelType, EmailConfig, NtfyConfig, WebhookConfig } from "./channels";
+import {
+  channelTargetHostname,
+  nonAdminChannelTargetProblem,
+  PRIVATE_NOTIFICATION_TARGET_MESSAGE,
+  type ChannelConfig,
+  type ChannelType,
+  type EmailConfig,
+  type NtfyConfig,
+  type WebhookConfig,
+} from "./channels";
 
 // Sending one message to one channel (E26-2, #417): each type formats the
 // same event its own way. An email has a subject, the text and the link; a
 // webhook gets the whole event as JSON, signed with the channel's secret; ntfy
-// gets the title, the text and the link as its tap action. Addresses on the
-// local network are allowed: these are targets the user set, such as a
-// self-hosted ntfy or n8n.
+// gets the title, the text and the link as its tap action. Administrators may
+// target addresses on the local network (e.g. a self-hosted ntfy or n8n);
+// non-admin users are restricted to public internet addresses.
+
+/** Whether the active caller is a non-administrator tenant restricted from internal/private notification targets. */
+export function isNonAdminNotificationCaller(): boolean {
+  const ctx = getUserContext();
+  if (ctx.userId) return ctx.role !== UserRole.ADMIN;
+  return isStrictTenantMode() && ctx.role !== UserRole.ADMIN;
+}
+
+/**
+ * Verifies both static hostname/IP rules and DNS resolution (`guardedLookup`) for
+ * non-admin notification targets so DNS rebinding cannot reach loopback, RFC1918, or metadata IPs.
+ */
+export async function verifyNonAdminChannelTarget(
+  type: ChannelType,
+  config: ChannelConfig,
+  lookupImpl: LookupFunction = guardedLookup,
+): Promise<string | null> {
+  const syncProblem = nonAdminChannelTargetProblem(type, config);
+  if (syncProblem) return syncProblem;
+  const hostname = channelTargetHostname(type, config)!;
+  const bareHost = hostname.replace(/^\[|\]$/g, "");
+  if (isIP(bareHost)) {
+    return isPublicAddress(bareHost) ? null : PRIVATE_NOTIFICATION_TARGET_MESSAGE;
+  }
+  const privateDns = await new Promise<boolean>((resolve) => {
+    lookupImpl(bareHost, { all: true }, (err) => {
+      resolve(Boolean(err && (err as NodeJS.ErrnoException).code === "EPRIVATE"));
+    });
+  });
+  return privateDns ? PRIVATE_NOTIFICATION_TARGET_MESSAGE : null;
+}
 
 /** A message ready to send: the link made absolute, or null where there's none. */
 export type OutgoingMessage = { event: string; title: string; text: string; link: string | null; at: string; data: unknown };
@@ -48,11 +93,42 @@ async function httpFailure(response: Response, what: string): Promise<SendError>
   return new SendError(`${who} answered ${response.status}.`);
 }
 
-async function post(url: string, init: RequestInit, what: string, fetchImpl: typeof fetch): Promise<void> {
+let guardedAgent: Agent | undefined;
+
+async function post(
+  url: string,
+  init: RequestInit,
+  what: string,
+  fetchImpl: typeof fetch | undefined,
+  allowPrivate: boolean,
+  lookupImpl: LookupFunction,
+): Promise<void> {
   let response: Response;
   try {
-    response = await fetchImpl(url, { ...init, method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!fetchImpl && !allowPrivate) {
+      const dispatcher =
+        lookupImpl === guardedLookup
+          ? (guardedAgent ??= new Agent({ connect: { lookup: guardedLookup } }))
+          : new Agent({ connect: { lookup: lookupImpl } });
+      response = (await undiciFetch(url, {
+        ...(init as Record<string, unknown>),
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        dispatcher,
+      })) as unknown as Response;
+    } else {
+      response = await (fetchImpl ?? fetch)(url, {
+        ...init,
+        method: "POST",
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    }
   } catch (error) {
+    const code = (error as { cause?: { code?: string }; code?: string }).cause?.code ?? (error as { code?: string }).code;
+    if (code === "EPRIVATE") throw new SendError(PRIVATE_NOTIFICATION_TARGET_MESSAGE);
     const name = error instanceof Error ? error.name : "";
     throw new SendError(name === "TimeoutError" ? `${capital(what)} didn't answer within 15 seconds.` : `Couldn't reach ${what}: check the address, and that the server can reach it.`);
   }
@@ -60,7 +136,13 @@ async function post(url: string, init: RequestInit, what: string, fetchImpl: typ
   await response.body?.cancel().catch(() => {});
 }
 
-async function sendEmail(config: EmailConfig, password: string | null, message: OutgoingMessage): Promise<void> {
+async function sendEmail(
+  config: EmailConfig,
+  password: string | null,
+  message: OutgoingMessage,
+  allowPrivate: boolean,
+  lookupImpl: LookupFunction,
+): Promise<void> {
   const transport = nodemailer.createTransport({
     host: config.host,
     port: config.port,
@@ -70,6 +152,7 @@ async function sendEmail(config: EmailConfig, password: string | null, message: 
     connectionTimeout: TIMEOUT_MS,
     greetingTimeout: TIMEOUT_MS,
     socketTimeout: TIMEOUT_MS,
+    ...(allowPrivate ? {} : { lookup: lookupImpl }),
   });
   try {
     await transport.sendMail({
@@ -82,6 +165,7 @@ async function sendEmail(config: EmailConfig, password: string | null, message: 
   } catch (error) {
     const code = (error as { code?: string; responseCode?: number }).code;
     const responseCode = (error as { responseCode?: number }).responseCode;
+    if (code === "EPRIVATE") throw new SendError(PRIVATE_NOTIFICATION_TARGET_MESSAGE);
     if (code === "EAUTH" || responseCode === 535) throw new SendError("The SMTP server didn't accept the user and password.");
     if (code === "ETIMEDOUT" || code === "ECONNECTION" || code === "ESOCKET" || code === "EDNS") throw new SendError("Couldn't reach the SMTP server: check its name and port.");
     if (code === "EENVELOPE") throw new SendError("The SMTP server refused the from or to address.");
@@ -92,13 +176,26 @@ async function sendEmail(config: EmailConfig, password: string | null, message: 
 }
 
 /** Sends `message` to `channel`; fails as a SendError with the reason. */
-export async function sendMessage(channel: SendableChannel, message: OutgoingMessage, { fetchImpl = fetch, now = new Date() }: { fetchImpl?: typeof fetch; now?: Date } = {}): Promise<void> {
-  if (channel.type === "EMAIL") return sendEmail(channel.config as EmailConfig, channel.secret, message);
+export async function sendMessage(
+  channel: SendableChannel,
+  message: OutgoingMessage,
+  {
+    fetchImpl,
+    now = new Date(),
+    allowPrivate = !isNonAdminNotificationCaller(),
+    lookupImpl = guardedLookup,
+  }: { fetchImpl?: typeof fetch; now?: Date; allowPrivate?: boolean; lookupImpl?: LookupFunction } = {},
+): Promise<void> {
+  if (!allowPrivate) {
+    const problem = await verifyNonAdminChannelTarget(channel.type, channel.config as ChannelConfig, lookupImpl);
+    if (problem) throw new SendError(problem);
+  }
+  if (channel.type === "EMAIL") return sendEmail(channel.config as EmailConfig, channel.secret, message, allowPrivate, lookupImpl);
   if (channel.type === "WEBHOOK") {
     const body = webhookBody(message);
     const headers: Record<string, string> = { "content-type": "application/json", "user-agent": `Dossier/${appVersion}`, "x-dossier-event": message.event };
     if (channel.secret) headers["x-dossier-signature"] = webhookSignature(channel.secret, body, Math.floor(now.getTime() / 1000));
-    return post((channel.config as WebhookConfig).url, { headers, body }, "the webhook", fetchImpl);
+    return post((channel.config as WebhookConfig).url, { headers, body }, "the webhook", fetchImpl, allowPrivate, lookupImpl);
   }
   // ntfy's JSON publishing, to the server's root, keeps titles in any language intact.
   const { server, topic } = channel.config as NtfyConfig;
@@ -109,5 +206,7 @@ export async function sendMessage(channel: SendableChannel, message: OutgoingMes
     { headers, body: JSON.stringify({ topic, title: message.title, message: message.text, ...(message.link ? { click: message.link } : {}) }) },
     "the ntfy server",
     fetchImpl,
+    allowPrivate,
+    lookupImpl,
   );
 }

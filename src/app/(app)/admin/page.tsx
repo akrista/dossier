@@ -2,13 +2,24 @@ import type { Metadata } from "next";
 
 import { verifyAdminSession } from "@/lib/auth/session";
 
+import { AdminScreen, adminTabFromParam } from "./admin-screen";
 import { loadAdminDashboardData } from "./data";
-import { AdminScreen } from "./admin-screen";
 
 export const metadata: Metadata = { title: "Admin" };
 
-export default async function AdminPage() {
+export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const session = await verifyAdminSession();
+  const params = await searchParams;
+  const tabParam = typeof params.tab === "string" ? params.tab : undefined;
   const data = await loadAdminDashboardData();
-  return <AdminScreen initialUsers={data.users} initialGlobal={data.globalSettings} currentUserId={session.userId ?? ""} />;
+  return (
+    <AdminScreen
+      initialUsers={data.users}
+      initialGlobal={data.globalSettings}
+      initialInstance={data.instanceSettings}
+      initialOps={data.operations}
+      initialTab={adminTabFromParam(tabParam)}
+      currentUserId={session.userId ?? ""}
+    />
+  );
 }

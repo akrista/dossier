@@ -1,8 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { endSession, getSession, SESSION_COOKIE, SESSION_LIFETIME, startSession, verifySession } from "./session";
+import { endSession, encodeSession, getSession, SESSION_COOKIE, SESSION_LIFETIME, sessionTokenOptions, startSession, verifySession } from "./session";
 
-const jar = vi.hoisted(() => ({ values: new Map<string, string>(), set: vi.fn(), remove: vi.fn(), proto: null as string | null }));
+const jar = vi.hoisted(() => ({
+  values: new Map<string, string>(),
+  set: vi.fn(),
+  remove: vi.fn(),
+  proto: null as string | null,
+  headers: new Map<string, string>(),
+  dbUser: null as null | {
+    id: string;
+    email: string;
+    name: string;
+    passwordHash: string;
+    role: "USER" | "ADMIN";
+    allowGlobalKeys: boolean;
+    keyPreference: null;
+    disabledAt: Date | null;
+    sessionVersion: number;
+  },
+}));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => (jar.values.has(name) ? { name, value: jar.values.get(name)! } : undefined),
@@ -15,7 +32,22 @@ vi.mock("next/headers", () => ({
       jar.remove(name);
     },
   }),
-  headers: async () => new Headers(jar.proto ? { "x-forwarded-proto": jar.proto } : {}),
+  headers: async () => {
+    const h = new Headers(jar.proto ? { "x-forwarded-proto": jar.proto } : {});
+    for (const [k, v] of jar.headers) h.set(k, v);
+    return h;
+  },
+}));
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    get user() {
+      if (!jar.dbUser) return undefined;
+      return {
+        findUnique: async ({ where }: { where: { id: string } }) => (jar.dbUser?.id === where.id ? jar.dbUser : null),
+        findFirst: async () => jar.dbUser,
+      };
+    },
+  },
 }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
@@ -28,9 +60,11 @@ vi.mock("react", async (importOriginal) => ({ ...(await importOriginal<typeof im
 
 beforeEach(() => {
   jar.values.clear();
+  jar.headers.clear();
   jar.set.mockClear();
   jar.remove.mockClear();
   jar.proto = null;
+  jar.dbUser = null;
 });
 
 describe("the session cookie (E3-1)", () => {
@@ -63,5 +97,49 @@ describe("the session cookie (E3-1)", () => {
     await endSession();
     expect(jar.remove).toHaveBeenCalledWith(SESSION_COOKIE);
     expect(await getSession()).toBeNull();
+  });
+
+  it("honors legacy tokens without sv at sessionVersion 0 and invalidates browser + print tokens when sessionVersion increments", async () => {
+    const { PRINT_TOKEN_HEADER, signPrintToken } = await import("@/lib/pdf/print-token");
+    const { verifyPrintAccess } = await import("@/lib/pdf/print-access");
+
+    jar.dbUser = {
+      id: "u-alice",
+      email: "alice@example.com",
+      name: "Alice",
+      passwordHash: "hash-alice",
+      role: "USER",
+      allowGlobalKeys: false,
+      keyPreference: null,
+      disabledAt: null,
+      sessionVersion: 0,
+    };
+
+    // Legacy token minted before migration (no `sv` claim) works while sessionVersion is 0:
+    const legacyToken = await encodeSession({ persistent: true, userId: "u-alice" }, sessionTokenOptions("hash-alice"));
+    jar.values.set(SESSION_COOKIE, legacyToken);
+    expect((await getSession())?.userId).toBe("u-alice");
+
+    // Print token minted at sessionVersion 0 also works:
+    const printTokenV0 = await signPrintToken("/print/base", { userId: "u-alice" });
+    jar.values.clear();
+    jar.headers.set(PRINT_TOKEN_HEADER, printTokenV0);
+    await expect(verifyPrintAccess("/print/base")).resolves.toBeUndefined();
+
+    // Admin forces sign-out by incrementing sessionVersion to 1 (passwordHash unchanged):
+    jar.dbUser.sessionVersion = 1;
+    jar.values.set(SESSION_COOKIE, legacyToken);
+    jar.headers.clear();
+    expect(await getSession()).toBeNull();
+
+    // Print token from v0 is rejected too:
+    jar.values.clear();
+    jar.headers.set(PRINT_TOKEN_HEADER, printTokenV0);
+    await expect(verifyPrintAccess("/print/base")).rejects.toThrow("redirect /login");
+
+    // Fresh sign-in at sessionVersion 1 works again:
+    jar.headers.clear();
+    await startSession({ persistent: true, userId: "u-alice", passwordHash: "hash-alice" });
+    expect((await getSession())?.userId).toBe("u-alice");
   });
 });

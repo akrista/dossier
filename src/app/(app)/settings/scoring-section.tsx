@@ -11,10 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Toggle } from "@/components/ui/toggle";
+import type { UserQuotaOverview } from "@/lib/quotas/types";
 import { OPENROUTER_SCORING_MODEL, openRouterScoringPrivacy, SCORER_INFO, SCORERS, type Scorer, type ScoringView } from "@/lib/scoring/scorers";
 import { cn } from "@/lib/cn";
 
 import { saveOpenRouterScoringDataCollection, saveOpenRouterScoringModel, saveScorer, saveScoringKey, testScoringModel } from "./actions";
+import { SettingsQuotaStrip } from "./quota-strip";
 import { SettingsSectionIntro } from "./settings-screen";
 
 type Connection =
@@ -29,7 +31,7 @@ type Connection =
  * connection test. Each change saves on its own; a key is saved when you
  * leave its field and never shown again.
  */
-export function ScoringSection({ initial }: { initial: ScoringView }) {
+export function ScoringSection({ initial, quotaOverview }: { initial: ScoringView; quotaOverview?: UserQuotaOverview }) {
   const track = useTrackSave();
   const [view, setView] = useState(initial);
   const [connection, setConnection] = useState<Connection>({ status: "untested" });
@@ -139,6 +141,7 @@ export function ScoringSection({ initial }: { initial: ScoringView }) {
           ) : null
         }
       />
+      {quotaOverview && <SettingsQuotaStrip section="scoring" overview={quotaOverview} />}
     </>
   );
 }

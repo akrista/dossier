@@ -21,6 +21,7 @@ export async function verifyPrintAccess(path: string): Promise<void> {
     if (decoded.userId) {
       const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: decoded.userId } }));
       if (!user || user.disabledAt !== null) redirect("/login");
+      if ((user.sessionVersion ?? 0) !== (decoded.sessionVersion ?? 0)) redirect("/login");
       const ctx: UserContext = {
         userId: user.id,
         role: user.role,

@@ -2,7 +2,7 @@ import "server-only";
 
 import { isIP, type LookupFunction } from "node:net";
 
-import { AiProvider, KeyPreference, UserRole } from "@/generated/prisma/enums";
+import { AiProvider, KeyPreference, KeySource, UserRole } from "@/generated/prisma/enums";
 import { getUserContext, isStrictTenantMode } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
 import { guardedLookup, isPublicAddress } from "@/lib/posting-fetch";
@@ -27,6 +27,8 @@ export type AiConfig = {
   openrouterDataCollection?: OpenRouterDataCollection;
   /** True when the provider and server address come from administrator-managed global settings. */
   fromGlobal?: boolean;
+  /** Whether calls made with this candidate bill the user's BYOK key or a shared global key. */
+  keySource?: KeySource;
 };
 
 const PROVIDER_DEFAULTS: Record<AiProvider, { baseUrl: string; model: string | null; timeoutSeconds: number }> = {
@@ -204,10 +206,10 @@ export function resolveAiConfigChain(
       !isAdmin && !userSettings?.provider
         ? { ...(userSettings ?? { baseUrl: null, model: null, apiKeyEnc: null }), provider: AiProvider.OPENAI }
         : userSettings;
-    return [resolveAiConfig(effectiveUser, noKeyEnv, options.secret)];
+    return [{ ...resolveAiConfig(effectiveUser, noKeyEnv, options.secret), keySource: KeySource.USER }];
   }
 
-  const globalConfig: AiConfig = { ...resolveAiConfig(globalSettings, source, options.secret), fromGlobal: true };
+  const globalConfig: AiConfig = { ...resolveAiConfig(globalSettings, source, options.secret), fromGlobal: true, keySource: KeySource.GLOBAL };
   const hasGlobalCandidate = Boolean(
     globalSettings?.provider ||
       source.DOSSIER_AI_PROVIDER ||
@@ -231,7 +233,11 @@ export function resolveAiConfigChain(
         userSettings?.openrouterDataCollection ??
         (userSettings?.provider && userSettings.provider !== globalConfig.provider ? null : globalSettings?.openrouterDataCollection ?? null),
     };
-    const userConfig = resolveAiConfig(effectiveUserSaved, noKeyEnv, options.secret);
+    const userConfig: AiConfig = {
+      ...resolveAiConfig(effectiveUserSaved, noKeyEnv, options.secret),
+      fromGlobal: false,
+      keySource: KeySource.USER,
+    };
 
     if (!hasGlobalCandidate) return [userConfig];
     const ordered = preference === KeyPreference.GLOBAL_FIRST ? [globalConfig, userConfig] : [userConfig, globalConfig];
@@ -260,7 +266,14 @@ export function resolveAiConfigChain(
       aiTimeoutSeconds: userSettings.aiTimeoutSeconds ?? globalSettings?.aiTimeoutSeconds ?? null,
       openrouterDataCollection: userSettings.openrouterDataCollection ?? (sameGlobalServer ? globalSettings?.openrouterDataCollection ?? null : null),
     };
-    return [{ ...resolveAiConfig(mergedSaved, source, options.secret), fromGlobal: !userSettings.baseUrl && sameGlobalServer }];
+    const usesGlobalKey = sameGlobalServer && Boolean(globalSettings?.apiKeyEnc || source.DOSSIER_AI_KEY);
+    return [
+      {
+        ...resolveAiConfig(mergedSaved, source, options.secret),
+        fromGlobal: !userSettings.baseUrl && sameGlobalServer,
+        keySource: usesGlobalKey ? KeySource.GLOBAL : KeySource.USER,
+      },
+    ];
   }
 
   if (
@@ -281,6 +294,7 @@ export function resolveAiConfigChain(
           options.secret,
         ),
         fromGlobal: true,
+        keySource: KeySource.GLOBAL,
       },
     ];
   }
@@ -301,7 +315,9 @@ export async function loadAiConfigChain(): Promise<AiConfig[]> {
   const ctx = getUserContext();
   const userSettings = await loadSettings();
   if (!ctx.userId) {
-    return [resolveAiConfig(userSettings, env)];
+    const base = resolveAiConfig(userSettings, env);
+    const keySource = userSettings.apiKeyEnc ? KeySource.USER : env.DOSSIER_AI_KEY ? KeySource.GLOBAL : KeySource.USER;
+    return [{ ...base, keySource }];
   }
   const globalSettings = await safeLoadGlobalSettings();
   return resolveAiConfigChain(userSettings, globalSettings, env, {

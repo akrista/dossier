@@ -1,11 +1,13 @@
 import "server-only";
 
+import { KeySource } from "@/generated/prisma/enums";
 import { AiError, createProvider, getAiProvider } from "@/lib/ai";
 import type { OpenRouterDataCollection } from "@/lib/ai/provider-options";
 import { OpenAICompatibleProvider } from "@/lib/ai/providers/openai-compatible";
 import { isAiConfigured, loadAiConfig } from "@/lib/ai/config";
 import { loadTaskOptions } from "@/lib/ai/task-options";
 import { scorePosting } from "@/lib/ai/tasks";
+import { checkQuota } from "@/lib/quotas";
 import { recordUsage } from "@/lib/usage-data";
 
 import { scorerKey, type ScoringConfig } from "./config";
@@ -39,15 +41,39 @@ const AI_PROVIDER_MISSING = "Choose an AI provider in Settings → AI provider f
 const OPENROUTER_URL = "https://openrouter.ai/api/v1";
 const OPENROUTER_TIMEOUT_MS = 120_000;
 
+function scorerKeySource(config: ScoringConfig, scorer: Scorer): KeySource {
+  if (config.keySource) return config.keySource;
+  return config.keys[scorer]?.keyState === "env" ? KeySource.GLOBAL : KeySource.USER;
+}
+
+async function assertScorerQuota(keySource: KeySource, scorer: Scorer): Promise<void> {
+  const quota = await checkQuota({ keySource, target: { kind: "scoring", scorer } });
+  if (!quota.allowed) {
+    throw new AiError("rate-limited", quota.message, "quota-ledger");
+  }
+}
+
 /** A provider for scoring with an OpenRouter model, its tokens counted on its own Usage row (E25-4). */
-function openRouterScorer(key: string, model: string, dataCollection: OpenRouterDataCollection = "deny", timeoutMs = OPENROUTER_TIMEOUT_MS) {
+function openRouterScorer(
+  key: string,
+  model: string,
+  dataCollection: OpenRouterDataCollection = "deny",
+  timeoutMs = OPENROUTER_TIMEOUT_MS,
+  keySource?: KeySource,
+) {
   return new OpenAICompatibleProvider(
     "OPENAI",
     OPENROUTER_URL,
     key,
     model,
     timeoutMs,
-    (entry) => recordUsage({ ...entry, task: entry.task === "score-posting" ? "score-posting-openrouter" : entry.task, provider: "OPENROUTER" }),
+    (entry) =>
+      recordUsage({
+        ...entry,
+        task: entry.task === "score-posting" ? "score-posting-openrouter" : entry.task,
+        provider: "OPENROUTER",
+        ...(keySource ? { keySource } : {}),
+      }),
     { dataCollection, settingsPlace: "Settings → Scoring" },
   );
 }
@@ -80,7 +106,12 @@ export const SCORING_MODELS: Record<Scorer, ScoringModel> = {
     problem: async (config) => scorerKey(config, "JEV").problem,
     async load(config) {
       const key = requireKey(config, "JEV");
-      return (posting, profile, signal) => scoreWithJev(posting, profile, { key, signal, onUsage: recordUsage });
+      const keySource = scorerKeySource(config, "JEV");
+      const onUsage = config.keySource ? (entry: Parameters<typeof recordUsage>[0]) => recordUsage({ ...entry, keySource }) : recordUsage;
+      return async (posting, profile, signal) => {
+        await assertScorerQuota(keySource, "JEV");
+        return scoreWithJev(posting, profile, { key, signal, onUsage });
+      };
     },
     async test(config, timeoutMs) {
       const { model } = await askJev(
@@ -94,7 +125,12 @@ export const SCORING_MODELS: Record<Scorer, ScoringModel> = {
     problem: async (config) => scorerKey(config, "DECISIONS").problem,
     async load(config) {
       const key = requireKey(config, "DECISIONS");
-      return (posting, profile, signal) => scoreWithDecisions(posting, profile, { key, signal, onUsage: recordUsage });
+      const keySource = scorerKeySource(config, "DECISIONS");
+      const onUsage = config.keySource ? (entry: Parameters<typeof recordUsage>[0]) => recordUsage({ ...entry, keySource }) : recordUsage;
+      return async (posting, profile, signal) => {
+        await assertScorerQuota(keySource, "DECISIONS");
+        return scoreWithDecisions(posting, profile, { key, signal, onUsage });
+      };
     },
     async test(config, timeoutMs) {
       const { model } = await askDecisions(
@@ -107,15 +143,23 @@ export const SCORING_MODELS: Record<Scorer, ScoringModel> = {
   OPENROUTER: {
     problem: async (config) => scorerKey(config, "OPENROUTER").problem,
     async load(config) {
-      const provider = openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, config.openrouterDataCollection);
+      const keySource = scorerKeySource(config, "OPENROUTER");
+      const provider = openRouterScorer(
+        requireKey(config, "OPENROUTER"),
+        config.openrouterModel,
+        config.openrouterDataCollection,
+        OPENROUTER_TIMEOUT_MS,
+        config.keySource,
+      );
       const options = await loadTaskOptions();
       return async (posting, profile, signal) => {
+        await assertScorerQuota(keySource, "OPENROUTER");
         const { data, promptVersion } = await scorePosting(provider, { posting, lines: postingLines(posting.description), profile }, { ...options, signal });
         return { answers: data, scoredWith: `${promptVersion} (${config.openrouterModel})` };
       };
     },
     async test(config, timeoutMs) {
-      const { model } = await openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, config.openrouterDataCollection, timeoutMs).test();
+      const { model } = await openRouterScorer(requireKey(config, "OPENROUTER"), config.openrouterModel, config.openrouterDataCollection, timeoutMs, config.keySource).test();
       return { model };
     },
   },

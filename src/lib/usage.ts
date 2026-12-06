@@ -1,3 +1,4 @@
+import type { KeySource } from "@/generated/prisma/enums";
 import { DASHBOARD_PERIODS, type DashboardPeriod } from "@/lib/dashboard";
 import { SCORER_USAGE } from "@/lib/scoring/scorers";
 
@@ -37,6 +38,8 @@ export type UsageEntry = TokenCount & {
   /** The provider's kind, e.g. "ANTHROPIC", or "JEV". */
   provider: string;
   model: string;
+  /** Whether the request billed the user's BYOK key or a shared global key. */
+  keySource?: KeySource;
 };
 
 /** Keeps each answered request's tokens; never fails the request. */

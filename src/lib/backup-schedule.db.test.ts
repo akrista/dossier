@@ -150,4 +150,29 @@ describe("nightly backups (E10-7)", () => {
     expect(aliceExport.ok && aliceExport.data.applications.map((a) => a.company)).toEqual(["AliceCorp"]);
     expect(bobExport.ok && bobExport.data.applications.map((a) => a.company)).toEqual(["BobCorp"]);
   });
+
+  it("continues backing up remaining users when one user's backup directory fails", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    const { runUnscoped, runWithUserId } = await import("@/lib/auth/user-context");
+    await runUnscoped(async () => {
+      await prisma().user.create({ data: { id: "alice", email: "alice@example.com", role: "ADMIN", allowGlobalKeys: true } });
+      await prisma().user.create({ data: { id: "bob", email: "bob@example.com", role: "USER", allowGlobalKeys: false } });
+    });
+    await runWithUserId("bob", async () => {
+      await prisma().profile.create({ data: { name: "Bob Profile" } });
+      await prisma().application.create({ data: { company: "BobHealthyCorp" } });
+    });
+
+    // Block only Alice's backup path with a regular file where her directory belongs.
+    await mkdir(path.join(dataDir.path, "backups"), { recursive: true });
+    await writeFile(path.join(dataDir.path, "backups", "alice"), "not-a-directory");
+
+    const now = new Date(2026, 8, 28, 3, 0);
+    await expect(runNightlyBackup(now)).rejects.toThrow();
+
+    // Bob's backup still succeeded despite Alice failing first!
+    const bobFiles = await readdir(path.join(dataDir.path, "backups", "bob"));
+    expect(bobFiles).toEqual(["dossier-backup-nightly-2026-09-28-030000.json"]);
+    expect((await loadSettings()).backupProblem).toContain("alice:");
+  });
 });

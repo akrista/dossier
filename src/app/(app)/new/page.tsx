@@ -20,7 +20,7 @@ export const metadata: Metadata = { title: "New application" };
 
 /** Posting → details and match → tailored documents (PRD §6.4). Nothing is created until the last step. */
 export default async function NewApplicationPage({ searchParams }: PageProps<"/new">) {
-  await verifySession();
+  const session = await verifySession();
   const { fresh, posting, startup: startupId } = await searchParams;
   const [aiReady, writeInClaude, applications, settings, fromFindJobs, startup, profiles, defaultProfileId, points, experience] = await Promise.all([
     isAiConfigured(),
@@ -45,6 +45,7 @@ export default async function NewApplicationPage({ searchParams }: PageProps<"/n
   const best = fromFindJobs ? await bestProfileFor(fromFindJobs) : null;
   return (
     <NewApplication
+      userId={session.userId}
       aiReady={aiReady}
       writeInClaude={writeInClaude}
       defaultTone={settings.defaultTone}

@@ -18,6 +18,8 @@ export const GLOBAL_SETTING_KEYS = new Set([
   "openrouterDataCollection",
   "aiTimeoutSeconds",
   "keyPreference",
+  "globalPoolQuotas",
+  "defaultUserShareQuotas",
   "portals",
   "portalKeysEnc",
   "portalWithdrawalsKept",
@@ -35,6 +37,11 @@ export const GLOBAL_SETTING_KEYS = new Set([
   "openrouterScoringDataCollection",
   "googleClientId",
   "googleClientSecretEnc",
+  "smtpHost",
+  "smtpPort",
+  "smtpUser",
+  "smtpPassEnc",
+  "smtpFrom",
   "nightlyBackup",
   "backupProblem",
   "jobRetentionHours",
@@ -115,6 +122,8 @@ export async function ensureInitialAdmin(
       await tx.emailMessage.updateMany({ where: claimWhere, data: claimData });
       await tx.job.updateMany({ where: claimWhere, data: claimData });
       await tx.aiUsage.updateMany({ where: claimWhere, data: claimData });
+      await tx.portalUsage.updateMany({ where: claimWhere, data: claimData });
+      await tx.quotaSnapshot.updateMany({ where: claimWhere, data: claimData });
       await tx.notificationChannel.updateMany({ where: claimWhere, data: claimData });
       await tx.notificationDelivery.updateMany({ where: claimWhere, data: claimData });
 
@@ -224,6 +233,7 @@ export async function reconcileOrphanedRootData(db: PrismaClient = prisma): Prom
       db.emailMessage.count({ where: { userId: "" } }),
       db.job.count({ where: { userId: "" } }),
       db.aiUsage.count({ where: { userId: "" } }),
+      db.portalUsage.count({ where: { userId: "" } }),
       db.notificationChannel.count({ where: { userId: "" } }),
       db.notificationDelivery.count({ where: { userId: "" } }),
       db.theme.count({ where: { userId: "", builtIn: false } }),
@@ -497,6 +507,8 @@ export async function reconcileOrphanedRootData(db: PrismaClient = prisma): Prom
       await tx.postingSearch.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
       await tx.job.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
       await tx.aiUsage.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
+      await tx.portalUsage.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
+      // QuotaSnapshot rows at userId = "" belong to shared global keys and remain at userId = "".
       await tx.notificationChannel.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
       await tx.notificationDelivery.updateMany({ where: { userId: "" }, data: { userId: targetUserId } });
 

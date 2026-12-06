@@ -9,7 +9,7 @@ import { ActionError, publicAction } from "@/lib/action";
 import { ensureInitialAdmin } from "@/lib/auth/bootstrap";
 import { clientIp } from "@/lib/auth/client-ip";
 import { createInviteToken, hashInviteToken } from "@/lib/auth/invite";
-import { isInviteEmailAddress, isSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
+import { isInviteEmailAddress, isInviteSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
 import { knownBrowser, rememberBrowser } from "@/lib/auth/known-browser";
 import { startLoginAttempt } from "@/lib/auth/login-throttle";
 import { safeNextPath } from "@/lib/auth/next-path";
@@ -75,6 +75,7 @@ export const signIn = publicAction(
         userId: user.id,
         role: user.role,
         passwordHash: user.passwordHash,
+        ...(typeof user.sessionVersion === "number" ? { sessionVersion: user.sessionVersion } : {}),
       });
       await rememberBrowser();
 
@@ -109,8 +110,20 @@ export const acceptInvite = publicAction(
     const tokenHash = hashInviteToken(token);
     const now = new Date();
 
-    const user = await runUnscoped(() => prisma.user.findUnique({ where: { inviteTokenHash: tokenHash } }));
-    if (!user || user.disabledAt !== null || !user.inviteExpiresAt || user.inviteExpiresAt <= now) {
+    const byInvite = await runUnscoped(() => prisma.user.findUnique({ where: { inviteTokenHash: tokenHash } }));
+    const validInvite =
+      byInvite && byInvite.disabledAt === null && byInvite.inviteExpiresAt !== null && byInvite.inviteExpiresAt > now
+        ? byInvite
+        : null;
+    const byReset = !validInvite
+      ? await runUnscoped(() => prisma.user.findUnique({ where: { resetTokenHash: tokenHash } }))
+      : null;
+    const validReset =
+      byReset && byReset.disabledAt === null && byReset.resetExpiresAt !== null && byReset.resetExpiresAt > now
+        ? byReset
+        : null;
+    const user = validInvite ?? validReset;
+    if (!user) {
       throw new ActionError(loginMessages.invalidInvite);
     }
 
@@ -122,6 +135,8 @@ export const acceptInvite = publicAction(
           passwordHash,
           inviteTokenHash: null,
           inviteExpiresAt: null,
+          resetTokenHash: null,
+          resetExpiresAt: null,
           lastSignInAt: now,
           ...(name ? { name } : {}),
         },
@@ -133,6 +148,7 @@ export const acceptInvite = publicAction(
       userId: updated.id,
       role: updated.role,
       passwordHash: updated.passwordHash,
+      ...(typeof updated.sessionVersion === "number" ? { sessionVersion: updated.sessionVersion } : {}),
     });
     await rememberBrowser();
 
@@ -155,7 +171,7 @@ export const requestPasswordReset = publicAction(
     email: z.string().trim().min(1, "Enter your email address.").max(200),
   }),
   async ({ email }) => {
-    if (!isSmtpConfigured()) {
+    if (!(await isInviteSmtpConfigured())) {
       throw new ActionError("Email password reset isn't configured on this server. Ask an administrator to reset your password.");
     }
 
@@ -177,26 +193,28 @@ export const requestPasswordReset = publicAction(
     }
 
     const now = new Date();
-    const invite = createInviteToken(now);
+    const reset = createInviteToken(now);
     const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
 
-    await runUnscoped(() =>
-      prisma.user.update({
-        where: { id: user.id },
-        data: {
-          inviteTokenHash: invite.tokenHash,
-          inviteExpiresAt: expiresAt,
-        },
-      }),
-    );
-
-    await sendInviteEmail({
+    const delivery = await sendInviteEmail({
       to: user.email,
       name: user.name,
-      invitePath: `/login/invite?token=${invite.token}`,
+      invitePath: `/login/invite?token=${reset.token}`,
       expiresAt,
       kind: "reset",
     });
+
+    if (delivery.sent) {
+      await runUnscoped(() =>
+        prisma.user.update({
+          where: { id: user.id },
+          data: {
+            resetTokenHash: reset.tokenHash,
+            resetExpiresAt: expiresAt,
+          },
+        }),
+      );
+    }
 
     return { message: RESET_CONFIRMATION_MESSAGE };
   },

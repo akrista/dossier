@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import { Agent, fetch as undiciFetch } from "undici";
 
+import type { KeySource } from "@/generated/prisma/enums";
 import { currentUserId } from "@/lib/auth/user-context";
 import { cached, remember } from "@/lib/job-search/cache";
 import { jobSearchError, JobSearchError, type ErrorInfo } from "@/lib/job-search/errors";
@@ -11,6 +12,7 @@ import { readLimited } from "@/lib/job-search/http";
 import { workableFrom } from "@/lib/job-search/regions";
 import { EMPTY_QUERY, experienceAskedFor, experienceRangeAskedFor, POSTED_WITHIN, safeLink, type FoundPosting, type SearchPage, type SearchQuery } from "@/lib/job-search/search";
 import { fetchPosting, guardedLookup } from "@/lib/posting-fetch";
+import { captureRateLimitHeaders } from "@/lib/quotas/headers";
 
 import type { PortalConfig, PostingSpec } from "./format";
 import { JOBPOSTING_SPEC, jobPostingsIn } from "./jobposting";
@@ -33,6 +35,8 @@ type PortalContext = {
   signal?: AbortSignal;
   /** For the local filter's "posted within". */
   now?: Date;
+  /** Whether this request runs with the user's BYOK key or a shared global key. */
+  keySource?: KeySource;
 };
 
 /** What a portal can do, in the shape the job search calls (src/lib/job-search/adapter.ts). */
@@ -204,6 +208,13 @@ async function answerOf(config: PortalConfig, start: URL, headers: Record<string
       url = new URL(response.headers.get("location")!, url);
       continue;
     }
+    await captureRateLimitHeaders({
+      headers: response.headers,
+      status: response.status,
+      scope: `portal:${config.id}`,
+      keySource: context.keySource,
+      now: context.now,
+    });
     const detail = `${url.pathname}: HTTP ${response.status}`;
     if (response.status === 401 || response.status === 403) throw fail(keyed ? "key" : "changed", detail);
     if (response.status === 429) throw fail("quota", detail);

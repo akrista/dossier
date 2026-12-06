@@ -186,8 +186,8 @@ async function verify(kind: TokenKind, token: string | null | undefined): Promis
   }
 }
 
-/** The password and the connector's time a token was signed for: both must still hold. */
-async function stamp(uid = currentUserId()): Promise<{ pwd: string; gen: string; uid?: string } | null> {
+/** The password, session version, and the connector's time a token was signed for: all must still hold. */
+async function stamp(uid = currentUserId()): Promise<{ pwd: string; gen: string; uid?: string; sv?: number } | null> {
   if (!uid && isStrictTenantMode()) return null;
   if (uid) {
     const activeUsers = await listActiveUserIds();
@@ -195,15 +195,20 @@ async function stamp(uid = currentUserId()): Promise<{ pwd: string; gen: string;
       const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: uid } }));
       if (!user || user.disabledAt !== null) return null;
       const since = await runWithUserId(uid, () => connectorSince());
-      return since ? { pwd: passwordFingerprint(user.passwordHash), gen: since, uid } : null;
+      return since ? { pwd: passwordFingerprint(user.passwordHash), gen: since, uid, sv: user.sessionVersion ?? 0 } : null;
     }
   }
   const since = await connectorSince();
   return since ? { pwd: passwordFingerprint(), gen: since, ...(uid ? { uid } : {}) } : null;
 }
 
-const stillValid = (claims: Record<string, unknown>, current: { pwd: string; gen: string; uid?: string } | null) =>
-  current !== null && claims.pwd === current.pwd && claims.gen === current.gen;
+const tokenSv = (claims: Record<string, unknown>): number => (typeof claims.sv === "number" && Number.isInteger(claims.sv) ? claims.sv : 0);
+
+const stillValid = (claims: Record<string, unknown>, current: { pwd: string; gen: string; uid?: string; sv?: number } | null) =>
+  current !== null &&
+  claims.pwd === current.pwd &&
+  claims.gen === current.gen &&
+  (current.sv === undefined || tokenSv(claims) === current.sv);
 
 // ─── Clients ─────────────────────────────────────────────────────────────────
 

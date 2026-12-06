@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { BrandMark } from "@/components/brand-mark";
-import { isSmtpConfigured } from "@/lib/auth/invite-email";
+import { isInviteSmtpConfigured } from "@/lib/auth/invite-email";
 import { safeNextPath } from "@/lib/auth/next-path";
 import { getSession } from "@/lib/auth/session";
 import { isDesktopApp } from "@/lib/desktop";
@@ -20,6 +20,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const { next, link } = await searchParams;
   // On this computer, in the desktop app, there's no password: the app signs a browser in (#365).
   const desktop = isDesktopApp();
+  const canResetByEmail = desktop ? false : await isInviteSmtpConfigured();
 
   return (
     // The form on the panel's colour, a warm wash on the right.
@@ -40,9 +41,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
             <LoginForm
               next={typeof next === "string" ? next : undefined}
               keepsSession={isDesktopClient((await headers()).get("user-agent"))}
-              canResetByEmail={isSmtpConfigured()}
+              canResetByEmail={canResetByEmail}
             />
-            {!isSmtpConfigured() && (
+            {!canResetByEmail && (
               <p className="text-meta leading-[1.6] text-pretty text-muted">
                 Your password is set on the server, as a hash in{" "}
                 <code className="font-mono text-label">DOSSIER_PASSWORD</code>. Forgot it? Make a new hash with{" "}

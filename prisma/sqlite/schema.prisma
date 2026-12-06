@@ -35,23 +35,34 @@ enum KeyPreference {
   GLOBAL_FIRST
 }
 
+enum KeySource {
+  USER
+  GLOBAL
+}
+
 model User {
-  id              String         @id @default(cuid())
+  id                  String         @id @default(cuid())
   /// Unique sign-in identifier (email or username), case-insensitive.
-  email           String         @unique
-  name            String         @default("")
-  passwordHash    String         @default("")
-  role            UserRole       @default(USER)
+  email               String         @unique
+  name                String         @default("")
+  passwordHash        String         @default("")
+  role                UserRole       @default(USER)
   /// Whether this user may fall back to or use global Admin keys.
-  allowGlobalKeys Boolean        @default(false)
+  allowGlobalKeys     Boolean        @default(false)
   /// Null inherits the instance's global keyPreference setting.
-  keyPreference   KeyPreference?
-  disabledAt      DateTime?
-  lastSignInAt    DateTime?
-  inviteTokenHash String?        @unique
-  inviteExpiresAt DateTime?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  keyPreference       KeyPreference?
+  /// Optional per-user override of the instance's default shared-key allowances.
+  globalQuotaOverride Json?
+  /// Incremented on admin "Force sign-out" to invalidate active browser, print, and MCP tokens without changing password.
+  sessionVersion      Int            @default(0)
+  disabledAt          DateTime?
+  lastSignInAt        DateTime?
+  inviteTokenHash     String?        @unique
+  inviteExpiresAt     DateTime?
+  resetTokenHash      String?        @unique
+  resetExpiresAt      DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
 }
 
 // ─── Profile (E2-1) ──────────────────────────────────────────────────────────
@@ -1420,20 +1431,52 @@ model Job {
 /// One answered request to the AI model or to Jev, with the tokens its server
 /// said it used. Nothing of the prompt or the answer is kept.
 model AiUsage {
-  id           String   @id @default(cuid())
-  userId       String   @default("")
+  id           String    @id @default(cuid())
+  userId       String    @default("")
   /// What asked, e.g. "extract-posting" (USAGE_TASKS in src/lib/usage.ts).
   task         String
   /// The provider then in use, e.g. "ANTHROPIC", or "JEV".
   provider     String
   model        String
+  /// Whether the call billed the user's BYOK key (USER) or a shared global key (GLOBAL).
+  keySource    KeySource @default(USER)
   /// Null when the server didn't say.
   inputTokens  Int?
   outputTokens Int?
-  createdAt    DateTime @default(now())
+  createdAt    DateTime  @default(now())
 
   @@index([userId, createdAt])
+  @@index([userId, keySource, createdAt])
+  @@index([keySource, createdAt])
   @@index([createdAt])
+}
+
+/// One dispatched query to a job-search portal, attributed to USER (BYOK) or GLOBAL keys.
+model PortalUsage {
+  id        String    @id @default(cuid())
+  userId    String    @default("")
+  portal    String
+  keySource KeySource @default(USER)
+  createdAt DateTime  @default(now())
+
+  @@index([userId, portal, keySource, createdAt])
+  @@index([portal, keySource, createdAt])
+  @@index([createdAt])
+}
+
+/// Cached upstream balance or HTTP rate-limit reading for a user's BYOK key or a global key (userId = "").
+model QuotaSnapshot {
+  userId    String    @default("")
+  /// e.g. "ai:OPENROUTER", "scoring:OPENROUTER", or "portal:JSEARCH".
+  scope     String
+  remaining Float?
+  limit     Float?
+  unit      String    @default("requests")
+  resetsAt  DateTime?
+  raw       Json?
+  updatedAt DateTime  @updatedAt
+
+  @@id([userId, scope])
 }
 
 /// Where notifications go (E26-2): an email address over SMTP, a webhook or an ntfy topic.

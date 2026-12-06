@@ -271,17 +271,23 @@ const globalForSync = globalThis as unknown as {
 };
 const runningInboxUsers = () => (globalForSync.inboxRunningUsers ??= new Set());
 
-async function checkCurrentAccount(): Promise<void> {
+const INTERVAL_JITTER_MS = 30_000;
+
+async function checkCurrentAccount(now = new Date()): Promise<void> {
   const [connection, settings] = await Promise.all([googleConnection(), loadSettings()]);
   // Not while Google refuses the saved access: each check would only fail again (#136).
   if (connection.status !== "connected" || connection.signInProblem) return;
+  const intervalMs = settings.gmailInterval * 60_000;
+  if (connection.lastSyncAt && now.getTime() - connection.lastSyncAt.getTime() < intervalMs - INTERVAL_JITTER_MS) {
+    return;
+  }
   // Interviews moved or deleted in Google Calendar, whether or not mail is read.
   await pullInterviewEvents().catch((error) => logServerError("calendar check", error));
   if (connection.canRead && settings.gmailRead) await syncInbox({ notify: true });
 }
 
 /** One scheduled check: interviews changed in Google Calendar, then new mail while reading is on. */
-async function scheduledCheck(): Promise<void> {
+export async function scheduledCheck(now = new Date()): Promise<void> {
   if (globalForSync.inboxScheduledSweepRunning) return;
   globalForSync.inboxScheduledSweepRunning = true;
   const active = runningInboxUsers();
@@ -298,7 +304,9 @@ async function scheduledCheck(): Promise<void> {
           if (active.has(user.id)) continue;
           active.add(user.id);
           try {
-            await runWithUserId(user.id, () => checkCurrentAccount(), user);
+            await runWithUserId(user.id, () => checkCurrentAccount(now), user);
+          } catch (error) {
+            logServerError("inbox check", error);
           } finally {
             active.delete(user.id);
           }
@@ -309,7 +317,7 @@ async function scheduledCheck(): Promise<void> {
     if (active.has("")) return;
     active.add("");
     try {
-      await checkCurrentAccount();
+      await checkCurrentAccount(now);
     } finally {
       active.delete("");
     }
@@ -334,18 +342,20 @@ export async function checkInboxNow(): Promise<SyncResult | null> {
 /** The first check after a start, rather than a whole interval later: the computer may have been off (#325). */
 const FIRST_CHECK_AFTER_MS = 60_000;
 
-async function shortestConfiguredGmailInterval(): Promise<number> {
+export async function shortestConfiguredGmailInterval(): Promise<number> {
   try {
     if ((prisma as { user?: unknown }).user) {
       const accounts = await runUnscoped(() => prisma.googleAccount.findMany({ select: { id: true } }));
       if (accounts.length > 0) {
-        let min = 60;
+        let min = 120;
+        let matched = false;
         for (const account of accounts) {
           if (!account.id || account.id === "singleton") continue;
+          matched = true;
           const settings = await loadUserSettings(account.id);
           if (settings.gmailInterval < min) min = settings.gmailInterval;
         }
-        return min;
+        return matched ? min : 10;
       }
     }
     return (await loadSettings())?.gmailInterval ?? 10;

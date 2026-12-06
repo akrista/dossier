@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { KeyPreference, UserRole } from "@/generated/prisma/enums";
+import { KeyPreference, KeySource, UserRole } from "@/generated/prisma/enums";
 import { getUserContext } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
 import { BUILT_IN_PORTALS } from "@/lib/portals/built-in";
@@ -62,6 +62,8 @@ export type JobSearchConfig = {
   saved: boolean;
   /** The FreeHire to search: freehire.me, or a self-hosted one (DOSSIER_FREEHIRE_URL). */
   freehire: { url: string };
+  /** Whether keyed portal requests in this config bill the user's BYOK key or a shared global key. */
+  keySource?: KeySource;
 };
 
 type LegacyJobSettings = Pick<SettingsData, "jobSource" | "jsearchKeyEnc" | "jsearchHost" | "adzunaAppId" | "adzunaKeyEnc" | "arbeitsagenturAcceptedAt">;
@@ -216,7 +218,7 @@ export function resolveJobSearchConfigChain(
   };
 
   if (!allowGlobalKeys) {
-    return [resolveJobSearchConfig(userSettings, noKeyEnv, options.secret, installed, withdrawn)];
+    return [{ ...resolveJobSearchConfig(userSettings, noKeyEnv, options.secret, installed, withdrawn), keySource: KeySource.USER }];
   }
 
   const effectiveGlobalSaved: SavedJobSettings = globalSettings ?? {
@@ -234,6 +236,7 @@ export function resolveJobSearchConfigChain(
 
   const userOwnConfig: JobSearchConfig = {
     ...userOwnBase,
+    keySource: KeySource.USER,
     saved: userOwnBase.saved || globalConfig.saved,
     portals: userOwnBase.portals.map((portal) => {
       const globalPortal = globalConfig.portals.find((candidate) => candidate.id === portal.id);
@@ -247,6 +250,7 @@ export function resolveJobSearchConfigChain(
 
   const globalFallbackConfig: JobSearchConfig = {
     ...globalConfig,
+    keySource: KeySource.GLOBAL,
     saved: userOwnBase.saved || globalConfig.saved,
     portals: userOwnBase.portals.map((portal) => {
       const globalPortal = globalConfig.portals.find((candidate) => candidate.id === portal.id);
@@ -461,15 +465,29 @@ export async function moveJobSettings(db?: Prisma.TransactionClient): Promise<bo
  * a `JobSearchConfig[]` chain, deduplicating identical credentials and throwing
  * the primary `JobSearchError` only when no candidate in the chain has usable credentials.
  */
-export function credentialsChainFor(configs: JobSearchConfig[], source: JobSource): PortalFields[] {
-  const results: PortalFields[] = [];
+export type PortalCredentialCandidate = {
+  fields: PortalFields;
+  keySource: KeySource;
+};
+
+function portalKeySource(config: JobSearchConfig, source: JobSource): KeySource {
+  const portal = portalSetup(config, source);
+  const hasSecrets = Boolean(portal?.config.fields.some((f) => f.type === "secret"));
+  if (!hasSecrets) return KeySource.USER;
+  if (config.keySource) return config.keySource;
+  const usesEnvKey = portal ? Object.values(portal.keys).some((k) => k.state === "env") : false;
+  return usesEnvKey ? KeySource.GLOBAL : KeySource.USER;
+}
+
+export function credentialsCandidatesFor(configs: JobSearchConfig[], source: JobSource): PortalCredentialCandidate[] {
+  const results: PortalCredentialCandidate[] = [];
   let firstError: unknown = null;
   for (const config of configs) {
     try {
       const cred = credentialsFor(config, source);
       const serialized = JSON.stringify(cred);
-      if (!results.some((existing) => JSON.stringify(existing) === serialized)) {
-        results.push(cred);
+      if (!results.some((existing) => JSON.stringify(existing.fields) === serialized)) {
+        results.push({ fields: cred, keySource: portalKeySource(config, source) });
       }
     } catch (err) {
       if (!firstError) firstError = err;
@@ -479,4 +497,8 @@ export function credentialsChainFor(configs: JobSearchConfig[], source: JobSourc
     throw firstError ?? jobSearchError("no-key", source);
   }
   return results;
+}
+
+export function credentialsChainFor(configs: JobSearchConfig[], source: JobSource): PortalFields[] {
+  return credentialsCandidatesFor(configs, source).map((entry) => entry.fields);
 }

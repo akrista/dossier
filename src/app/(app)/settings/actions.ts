@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
-import { AiProvider, Creativity, DateFormat, JobStatus, PaperSize, Tone } from "@/generated/prisma/enums";
+import { AiProvider, Creativity, DateFormat, JobStatus, KeySource, PaperSize, Tone, UserRole } from "@/generated/prisma/enums";
 import { action, ActionError, adminAction } from "@/lib/action";
 import { lockAgentSearches } from "@/lib/agent/searches";
 import { hashPassword } from "@/lib/auth/password-hash";
@@ -40,7 +40,7 @@ import { applySecretChange, JOB_SOURCE_KEY } from "@/lib/secrets";
 import { seedBuiltIns } from "../../../../prisma/seed/built-ins";
 import { messages } from "@/lib/messages";
 import { firstProfileId } from "@/lib/profiles";
-import { DOCUMENTS_TO_WRITE, isArchiveDays, isJobRetention } from "@/lib/settings";
+import { DOCUMENTS_TO_WRITE, hasAnyQuotaCap, isArchiveDays, isJobRetention, quotaPolicySchema } from "@/lib/settings";
 import { loadSettings, saveGlobalSettings, saveSettings } from "@/lib/settings-data";
 
 // Settings → AI provider (E6-3). Every field saves on its own, so a test
@@ -486,17 +486,20 @@ export const startZippingPdfs = action(z.object({}), async () => {
  * backup and download files, then puts back what a new install has. The
  * session stays; the user lands on the empty dashboard.
  */
-export const deleteEverything = action(z.object({ confirm: z.literal("DELETE") }), async () => {
+export const deleteEverything = action(z.object({ confirm: z.literal("DELETE") }), async (_input, { session }) => {
   const unfinished = await prisma.job.findMany({ where: { status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] } }, select: { id: true } });
   for (const job of unfinished) await cancelJob(job.id);
   // Revokes Dossier's access at Google too (E15-1).
   await disconnectGoogle().catch(() => {});
 
+  const preserveSharedGlobalLedger = session.role === UserRole.USER;
   await prisma.$transaction(async (tx) => {
     await lockAgentSearches(tx);
     await tx.job.deleteMany();
-    // The tokens each AI request used (#290).
-    await tx.aiUsage.deleteMany();
+    // The tokens and portal searches each request used (#290); shared global quota rows stay intact for non-admins.
+    await tx.aiUsage.deleteMany(preserveSharedGlobalLedger ? { where: { keySource: KeySource.USER } } : undefined);
+    await tx.portalUsage.deleteMany(preserveSharedGlobalLedger ? { where: { keySource: KeySource.USER } } : undefined);
+    await tx.quotaSnapshot.deleteMany();
     // Find jobs' postings and past searches (E14-9, E14-10).
     await tx.posting.deleteMany();
     await tx.postingSearch.deleteMany();
@@ -651,9 +654,63 @@ export const changeOwnPassword = action(
       userId: user.id,
       role: user.role,
       passwordHash,
+      ...(typeof user.sessionVersion === "number" ? { sessionVersion: user.sessionVersion } : {}),
     });
 
     toast("Password updated.");
     return null;
+  },
+);
+
+/** Saves optional personal BYOK plan caps in the signed-in user's settings. */
+export const saveByokQuotas = action(
+  z.object({
+    aiDailyTokens: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    aiMonthlyTokens: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    scoringDailyCalls: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    scoringMonthlyCalls: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    portalDailySearches: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    portalMonthlySearches: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+    portals: z
+      .record(
+        z.string(),
+        z.object({
+          dailySearches: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+          monthlySearches: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
+        }),
+      )
+      .optional(),
+  }),
+  async (patch, { toast }) => {
+    const current = (await loadSettings()).byokQuotas ?? quotaPolicySchema.parse({});
+    const mergedPortals = { ...current.portals };
+    if (patch.portals) {
+      for (const [id, entry] of Object.entries(patch.portals)) {
+        const prev = mergedPortals[id] ?? { dailySearches: null, monthlySearches: null };
+        const nextEntry = {
+          dailySearches: entry.dailySearches !== undefined ? entry.dailySearches : prev.dailySearches,
+          monthlySearches: entry.monthlySearches !== undefined ? entry.monthlySearches : prev.monthlySearches,
+        };
+        if (nextEntry.dailySearches === null && nextEntry.monthlySearches === null) {
+          delete mergedPortals[id];
+        } else {
+          mergedPortals[id] = nextEntry;
+        }
+      }
+    }
+    const merged = quotaPolicySchema.parse({
+      aiDailyTokens: patch.aiDailyTokens !== undefined ? patch.aiDailyTokens : current.aiDailyTokens,
+      aiMonthlyTokens: patch.aiMonthlyTokens !== undefined ? patch.aiMonthlyTokens : current.aiMonthlyTokens,
+      scoringDailyCalls: patch.scoringDailyCalls !== undefined ? patch.scoringDailyCalls : current.scoringDailyCalls,
+      scoringMonthlyCalls: patch.scoringMonthlyCalls !== undefined ? patch.scoringMonthlyCalls : current.scoringMonthlyCalls,
+      portalDailySearches: patch.portalDailySearches !== undefined ? patch.portalDailySearches : current.portalDailySearches,
+      portalMonthlySearches: patch.portalMonthlySearches !== undefined ? patch.portalMonthlySearches : current.portalMonthlySearches,
+      portals: mergedPortals,
+    });
+    await saveSettings({ byokQuotas: hasAnyQuotaCap(merged) ? merged : null });
+    revalidatePath("/settings");
+    revalidatePath("/usage");
+    toast("Saved personal quota caps.");
+    return { byokQuotas: merged };
   },
 );

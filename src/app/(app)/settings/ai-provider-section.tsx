@@ -17,8 +17,11 @@ import { useAutosave } from "@/hooks/use-autosave";
 
 import { formatShortDate } from "@/lib/dates";
 
+import type { UserQuotaOverview } from "@/lib/quotas/types";
+
 import { listAiModels, saveAiProvider, saveAiTimeout, saveApiKey, saveOpenRouterDataCollection, testAiConnection } from "./actions";
 import { publishAiChoice, whereItRuns } from "./ai-data-flows";
+import { SettingsQuotaStrip } from "./quota-strip";
 import { SettingsSectionIntro } from "./settings-screen";
 
 type Connection =
@@ -59,7 +62,7 @@ const savedConnection = (initial: AiSettingsView): Connection =>
  * A saved key shows its last four characters, and Replace opens the field
  * (ST4). The connection test stays a button; its last result is kept.
  */
-export function AiProviderSection({ initial }: { initial: AiSettingsView }) {
+export function AiProviderSection({ initial, quotaOverview }: { initial: AiSettingsView; quotaOverview?: UserQuotaOverview }) {
   const track = useTrackSave();
   const [provider, setProvider] = useState(initial.provider);
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
@@ -403,6 +406,7 @@ export function AiProviderSection({ initial }: { initial: AiSettingsView }) {
           <ConnectionStatus connection={connection} onTest={() => void test()} />
         </div>
       </Card>
+      {quotaOverview && <SettingsQuotaStrip section="ai" overview={quotaOverview} />}
     </>
   );
 }

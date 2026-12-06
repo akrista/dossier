@@ -74,7 +74,7 @@ const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
 
 /** Creates the encrypted session token. */
 export async function encodeSession(
-  { persistent, userId, role }: { persistent: boolean; userId?: string; role?: UserRole },
+  { persistent, userId, role, sessionVersion }: { persistent: boolean; userId?: string; role?: UserRole; sessionVersion?: number },
   { key, fingerprint, now = new Date() }: TokenOptions,
 ): Promise<string> {
   const issuedAt = seconds(now);
@@ -82,6 +82,7 @@ export async function encodeSession(
     persistent,
     pwd: fingerprint,
     ...(userId !== undefined ? { uid: userId, role: role ?? UserRole.USER } : {}),
+    ...(typeof sessionVersion === "number" ? { sv: sessionVersion } : {}),
   })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setIssuedAt(issuedAt)
@@ -92,7 +93,7 @@ export async function encodeSession(
 async function decryptTokenPayload(
   token: string | undefined,
   { key, fingerprint, strictUserFingerprint = true, now = new Date() }: TokenOptions,
-): Promise<{ session: Session; pwd: string } | null> {
+): Promise<{ session: Session; pwd: string; sv: number } | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtDecrypt(token, key, {
@@ -104,6 +105,7 @@ async function decryptTokenPayload(
     if (typeof payload.persistent !== "boolean" || typeof payload.pwd !== "string" || !payload.pwd) return null;
     const hasUid = typeof payload.uid === "string" && payload.uid.length > 0;
     if ((!hasUid || strictUserFingerprint) && payload.pwd !== fingerprint) return null;
+    const sv = typeof payload.sv === "number" && Number.isInteger(payload.sv) ? payload.sv : 0;
 
     const session: Session = {
       persistent: payload.persistent,
@@ -116,7 +118,7 @@ async function decryptTokenPayload(
           }
         : {}),
     };
-    return { session, pwd: payload.pwd };
+    return { session, pwd: payload.pwd, sv };
   } catch {
     return null;
   }
@@ -151,13 +153,34 @@ export async function startSession({
   userId,
   role,
   passwordHash,
+  sessionVersion,
 }: {
   persistent: boolean;
   userId?: string;
   role?: UserRole;
   passwordHash?: string;
+  sessionVersion?: number;
 }): Promise<void> {
-  const token = await encodeSession({ persistent, userId, role }, sessionTokenOptions(passwordHash));
+  let effectiveVersion = sessionVersion;
+  if (effectiveVersion === undefined && userId) {
+    try {
+      const userDelegate = (prisma as { user?: { findUnique?: unknown } }).user;
+      if (userDelegate && typeof userDelegate.findUnique === "function") {
+        const record = await runUnscoped(() =>
+          prisma.user.findUnique({ where: { id: userId }, select: { sessionVersion: true } }),
+        );
+        if (record && typeof record.sessionVersion === "number") {
+          effectiveVersion = record.sessionVersion;
+        }
+      }
+    } catch {
+      // Unit tests without a database keep effectiveVersion undefined (decoded as 0).
+    }
+  }
+  const token = await encodeSession(
+    { persistent, userId, role, ...(typeof effectiveVersion === "number" ? { sessionVersion: effectiveVersion } : {}) },
+    sessionTokenOptions(passwordHash),
+  );
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
@@ -173,11 +196,12 @@ const loadSession = cache(async (): Promise<Session | null> => {
   const decoded = await decryptTokenPayload(token, sessionTokenOptions());
   if (!decoded) return null;
 
-  const { session, pwd } = decoded;
+  const { session, pwd, sv } = decoded;
   if (session.userId) {
     const user = await runUnscoped(() => prisma.user.findUnique({ where: { id: session.userId } }));
     if (!user || user.disabledAt !== null) return null;
     if (passwordFingerprint(user.passwordHash) !== pwd) return null;
+    if ((user.sessionVersion ?? 0) !== sv) return null;
 
     return {
       ...session,
@@ -200,6 +224,7 @@ const loadSession = cache(async (): Promise<Session | null> => {
       }),
     );
     if (admin) {
+      if ((admin.sessionVersion ?? 0) !== sv) return null;
       return {
         ...session,
         userId: admin.id,

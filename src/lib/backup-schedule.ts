@@ -56,15 +56,26 @@ export async function runNightlyBackup(now = new Date()): Promise<"written" | "o
         )
       : [];
     if (users.length > 0) {
+      let firstError: unknown = null;
+      const problems: string[] = [];
       for (const user of users) {
-        await runWithUserId(
-          user.id,
-          async () => {
-            await writeBackup("nightly", now, user.id);
-            await pruneBackups(now, undefined, user.id);
-          },
-          user,
-        );
+        try {
+          await runWithUserId(
+            user.id,
+            async () => {
+              await writeBackup("nightly", now, user.id);
+              await pruneBackups(now, undefined, user.id);
+            },
+            user,
+          );
+        } catch (userError) {
+          logServerError("nightly backup", userError);
+          if (!firstError) firstError = userError;
+          problems.push(`${user.id}: ${userError instanceof Error ? userError.message : "The backup couldn't be written."}`);
+        }
+      }
+      if (firstError) {
+        throw new Error(problems.join("; "));
       }
     } else {
       await writeBackup("nightly", now);

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInviteToken } from "@/lib/auth/invite";
-import { isInviteEmailAddress, isSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
+import { isInviteEmailAddress, isInviteSmtpConfigured, sendInviteEmail } from "@/lib/auth/invite-email";
 import { knownBrowser, rememberBrowser } from "@/lib/auth/known-browser";
 import { startLoginAttempt } from "@/lib/auth/login-throttle";
 import { passwordMatches, startSession } from "@/lib/auth/session";
@@ -30,6 +30,7 @@ vi.mock("@/lib/auth/login-throttle", () => ({ startLoginAttempt: vi.fn() }));
 vi.mock("@/lib/auth/known-browser", () => ({ knownBrowser: vi.fn(async () => null), rememberBrowser: vi.fn() }));
 vi.mock("@/lib/auth/invite-email", () => ({
   isInviteEmailAddress: vi.fn((s: string) => s.includes("@")),
+  isInviteSmtpConfigured: vi.fn(async () => true),
   isSmtpConfigured: vi.fn(() => true),
   sendInviteEmail: vi.fn(async () => ({ sent: true })),
 }));
@@ -224,6 +225,8 @@ describe("acceptInvite", () => {
           data: expect.objectContaining({
             inviteTokenHash: null,
             inviteExpiresAt: null,
+            resetTokenHash: null,
+            resetExpiresAt: null,
             lastSignInAt: expect.any(Date),
             name: "Alice Smith",
           }),
@@ -240,13 +243,60 @@ describe("acceptInvite", () => {
       delete (prisma as unknown as { user?: unknown }).user;
     }
   });
+
+  it("accepts a valid password-reset token stored on resetTokenHash and clears both invite and reset fields", async () => {
+    const reset = createInviteToken();
+    const findUnique = vi.fn().mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+      if ("inviteTokenHash" in where) return null;
+      if ("resetTokenHash" in where) {
+        return {
+          id: "user-2",
+          email: "bob@example.com",
+          name: "Bob",
+          role: "USER",
+          disabledAt: null,
+          inviteTokenHash: "admin-7day-invite",
+          inviteExpiresAt: new Date(Date.now() + 86_400_000),
+          resetTokenHash: reset.tokenHash,
+          resetExpiresAt: reset.expiresAt,
+        };
+      }
+      return null;
+    });
+    const update = vi.fn().mockImplementation(async ({ data }) => ({
+      id: "user-2",
+      email: "bob@example.com",
+      name: "Bob",
+      role: "USER",
+      passwordHash: data.passwordHash,
+    }));
+    (prisma as unknown as { user: unknown }).user = { findUnique, update };
+
+    try {
+      const res = await acceptInvite({ token: reset.token, password: "reset-password-123" });
+      expect(res).toMatchObject({ ok: true, data: { redirectTo: "/" } });
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "user-2" },
+          data: expect.objectContaining({
+            inviteTokenHash: null,
+            inviteExpiresAt: null,
+            resetTokenHash: null,
+            resetExpiresAt: null,
+          }),
+        }),
+      );
+    } finally {
+      delete (prisma as unknown as { user?: unknown }).user;
+    }
+  });
 });
 
 describe("requestPasswordReset", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     letThrough();
-    vi.mocked(isSmtpConfigured).mockReturnValue(true);
+    vi.mocked(isInviteSmtpConfigured).mockResolvedValue(true);
     vi.mocked(isInviteEmailAddress).mockImplementation((s) => s.includes("@"));
   });
 
@@ -265,6 +315,14 @@ describe("requestPasswordReset", () => {
         data: { message: "If an active account matches that email address, a one-time password reset link is on its way." },
       });
       expect(update).toHaveBeenCalledOnce();
+      expect(update).toHaveBeenCalledWith({
+        where: { id: "u-carlos" },
+        data: {
+          resetTokenHash: expect.any(String),
+          resetExpiresAt: expect.any(Date),
+        },
+      });
+      expect(update.mock.calls[0][0].data).not.toHaveProperty("inviteTokenHash");
       expect(sendInviteEmail).toHaveBeenCalledWith(
         expect.objectContaining({
           to: "carlos@example.com",
@@ -278,6 +336,27 @@ describe("requestPasswordReset", () => {
       const unknown = await requestPasswordReset({ email: "nobody@example.com" });
       expect(unknown).toEqual(existing);
       expect(sendInviteEmail).toHaveBeenCalledOnce();
+    } finally {
+      delete (prisma as unknown as { user?: unknown }).user;
+    }
+  });
+
+  it("does not overwrite resetTokenHash or touch inviteTokenHash when SMTP delivery fails", async () => {
+    vi.mocked(sendInviteEmail).mockResolvedValueOnce({ sent: false, reason: "failed", error: "SMTP down" });
+    const findUnique = vi.fn().mockResolvedValueOnce({
+      id: "u-pending",
+      email: "pending@example.com",
+      name: "Pending",
+      disabledAt: null,
+      inviteTokenHash: "keep-admin-invite",
+    });
+    const update = vi.fn().mockResolvedValue({});
+    (prisma as unknown as { user: unknown }).user = { findUnique, update };
+
+    try {
+      const res = await requestPasswordReset({ email: "pending@example.com" });
+      expect(res.ok).toBe(true);
+      expect(update).not.toHaveBeenCalled();
     } finally {
       delete (prisma as unknown as { user?: unknown }).user;
     }

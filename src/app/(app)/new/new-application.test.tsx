@@ -8,6 +8,7 @@ import type { JobView } from "@/lib/jobs/runner";
 import { cancel } from "@/lib/jobs/actions";
 
 import { addGapSkill, addSentApplication, fetchPostingText, handOffToClaude, savePostingForLater, startReadingPosting, startScoringPosting, startWritingApplication } from "./actions";
+import { clearAllDraftStorage } from "./draft-store";
 import { NewApplication } from "./new-application";
 
 vi.mock("./actions", () => ({
@@ -615,6 +616,27 @@ describe("keeping the draft (E7-7)", () => {
     screen.getByRole("link", { name: "Profile" }).dispatchEvent(leave);
     expect(cancel).toHaveBeenCalledWith({ id: "job-1" });
     confirm.mockRestore();
+  });
+
+  it("isolates unsaved sessionStorage drafts by userId and clears them on sign-out", async () => {
+    const alice = render(<NewApplication {...props} userId="u-alice" />);
+    await userEvent.type(screen.getByLabelText("Job posting"), "Alice confidential role");
+    expect(sessionStorage.getItem("dossier:new-application:u-alice")).toContain("Alice confidential role");
+    alice.unmount();
+
+    // Another user signing in on the same tab sees a clean form, never Alice's draft.
+    const bob = render(<NewApplication {...props} userId="u-bob" />);
+    expect(screen.getByLabelText("Job posting")).toHaveValue("");
+    await userEvent.type(screen.getByLabelText("Job posting"), "Bob role");
+    bob.unmount();
+
+    // Sign-out clears all stored `/new` drafts across users.
+    clearAllDraftStorage();
+    expect(sessionStorage.getItem("dossier:new-application:u-alice")).toBeNull();
+    expect(sessionStorage.getItem("dossier:new-application:u-bob")).toBeNull();
+
+    render(<NewApplication {...props} userId="u-alice" />);
+    expect(screen.getByLabelText("Job posting")).toHaveValue("");
   });
 });
 
