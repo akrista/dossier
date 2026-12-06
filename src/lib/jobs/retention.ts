@@ -16,13 +16,15 @@ import { removeOldZips } from "./zip-pdfs";
 // A plain timer in this process, like the nightly backups.
 
 const HOUR_MS = 60 * 60 * 1000;
+const PORTAL_USAGE_RETENTION_MS = 366 * 24 * HOUR_MS;
 /** How often the sweep runs. */
 const EVERY_MS = 15 * 60 * 1000;
 
-/** Deletes finished jobs older than the retention, zips nobody downloaded and expired postings pasted for Claude (#221); returns how many jobs went. */
+/** Deletes finished jobs older than the retention, zips nobody downloaded, expired Claude pastes (#221), and >366d portal usage rows; returns how many jobs went. */
 export async function sweepFinishedJobs(now = new Date(), hours?: number): Promise<number> {
   const keep = hours ?? (await loadGlobalSettings()).jobRetentionHours;
   const cutoff = new Date(now.getTime() - keep * HOUR_MS);
+  const portalUsageCutoff = new Date(now.getTime() - PORTAL_USAGE_RETENTION_MS);
   const uid = currentUserId();
   const jobWhere = {
     status: { in: [JobStatus.DONE, JobStatus.FAILED] },
@@ -33,12 +35,14 @@ export async function sweepFinishedJobs(now = new Date(), hours?: number): Promi
     const { count } = await prisma.job.deleteMany({ where: jobWhere });
     await removeOldZips(now.getTime(), uid);
     await prisma.claudePaste.deleteMany({ where: { expiresAt: { lte: now } } });
+    await prisma.portalUsage.deleteMany({ where: { createdAt: { lt: portalUsageCutoff } } });
     return count;
   }
 
   return runUnscoped(async () => {
     const { count } = await prisma.job.deleteMany({ where: jobWhere });
     await prisma.claudePaste.deleteMany({ where: { expiresAt: { lte: now } } });
+    await prisma.portalUsage.deleteMany({ where: { createdAt: { lt: portalUsageCutoff } } });
     if (!isStrictTenantMode()) {
       await removeOldZips(now.getTime(), "");
     }

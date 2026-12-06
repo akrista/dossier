@@ -93,3 +93,65 @@ describe("email (E26-2)", () => {
     expect(mail.options.at(-1)).toMatchObject({ secure: false });
   });
 });
+
+describe("non-admin SSRF protection", () => {
+  it("blocks loopback, RFC1918, metadata, internal hostnames, and DNS-rebound private IPs when allowPrivate is false", async () => {
+    const fetchImpl = fetchOk();
+    await expect(
+      sendMessage(
+        { type: "WEBHOOK", name: "local", config: { url: "http://127.0.0.1:8080/hook" }, secret: null },
+        message,
+        { fetchImpl, allowPrivate: false },
+      ),
+    ).rejects.toThrow(/cannot point to local, private, or internal/i);
+    await expect(
+      sendMessage(
+        { type: "NTFY", name: "meta", config: { server: "http://169.254.169.254", topic: "t" }, secret: null },
+        message,
+        { fetchImpl, allowPrivate: false },
+      ),
+    ).rejects.toThrow(/cannot point to local, private, or internal/i);
+    await expect(
+      sendMessage(
+        { type: "EMAIL", name: "docker", config: { host: "postgres", port: 5432, user: "", from: "a@b.co", to: "c@d.co" }, secret: null },
+        message,
+        { allowPrivate: false },
+      ),
+    ).rejects.toThrow(/cannot point to local, private, or internal/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(mail.sent).toHaveLength(0);
+
+    const rebindingLookup = ((_host: string, _opts: unknown, cb: (err: NodeJS.ErrnoException | null) => void) => {
+      cb(Object.assign(new Error("private address"), { code: "EPRIVATE" }));
+    }) as never;
+    await expect(
+      sendMessage(
+        { type: "WEBHOOK", name: "rebind", config: { url: "https://rebind.example.com/hook" }, secret: null },
+        message,
+        { fetchImpl, allowPrivate: false, lookupImpl: rebindingLookup },
+      ),
+    ).rejects.toThrow(/cannot point to local, private, or internal/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("permits public targets when allowPrivate is false and attaches guarded lookup to SMTP", async () => {
+    const publicLookup = ((_host: string, _opts: unknown, cb: (err: null, addrs: unknown[]) => void) => {
+      cb(null, [{ address: "93.184.216.34", family: 4 }]);
+    }) as never;
+    const fetchImpl = fetchOk();
+    await sendMessage(
+      { type: "WEBHOOK", name: "pub", config: { url: "https://hooks.example.com/in" }, secret: "whsec_1" },
+      message,
+      { fetchImpl, allowPrivate: false, lookupImpl: publicLookup },
+    );
+    expect(fetchImpl).toHaveBeenCalledOnce();
+
+    await sendMessage(
+      { type: "EMAIL", name: "pub-mail", config: { host: "smtp.example.com", port: 587, user: "u", from: "a@b.co", to: "c@d.co" }, secret: "pw" },
+      message,
+      { allowPrivate: false, lookupImpl: publicLookup },
+    );
+    expect(mail.options.at(-1)).toMatchObject({ host: "smtp.example.com", lookup: publicLookup });
+    expect(mail.sent).toHaveLength(1);
+  });
+});

@@ -7,19 +7,19 @@ Provides multi-user authentication (`ADMIN` and `USER` roles), initial administr
 ## Requirements
 
 ### Requirement: Multi-user credential authentication
-The system SHALL authenticate users on `/login` using a unique case-insensitive identifier (email or username) and password, recording `lastSignInAt` on the `User` record and issuing an encrypted session cookie tied to that user's ID, role, and password hash fingerprint.
+The system SHALL authenticate users on `/login` using a unique case-insensitive identifier (email or username) and password, recording `lastSignInAt` on the `User` record and issuing an encrypted session cookie tied to that user's ID, role, `sessionVersion`, and password hash fingerprint.
 
 #### Scenario: Valid user sign-in
 - **WHEN** an active user submits a matching identifier and password on `/login`
-- **THEN** the system updates `User.lastSignInAt` to the current timestamp, sets an encrypted session cookie carrying the user's `userId`, `role`, and password fingerprint, resets login throttle counters for the IP, and redirects to the requested page or dashboard
+- **THEN** the system updates `User.lastSignInAt` to the current timestamp, sets an encrypted session cookie carrying the user's `userId`, `role`, `sessionVersion`, and password fingerprint, resets login throttle counters for the IP, and redirects to the requested page or dashboard
 
 #### Scenario: Disabled or non-existent user sign-in
 - **WHEN** a visitor submits credentials for a disabled user, a non-existent identifier, or an incorrect password
 - **THEN** the system increments the login throttle counter and returns the generic invalid-credentials error without revealing whether the account exists
 
 #### Scenario: Password change invalidates prior sessions
-- **WHEN** a user's password hash changes (by the user or by an administrator) or the user account is disabled
-- **THEN** any previously issued session cookie for that user with the old password fingerprint is rejected on subsequent requests and redirects the visitor to `/login`
+- **WHEN** a user's password hash changes (by the user or by an administrator), an administrator increments `User.sessionVersion` (`Force sign-out`), or the user account is disabled
+- **THEN** any previously issued session cookie, print token, or MCP OAuth token for that user with an older password fingerprint or `sessionVersion` is rejected on subsequent requests and redirects the visitor to `/login`
 
 ### Requirement: Initial administrator bootstrap and migration
 The system SHALL automatically provision an initial `ADMIN` user from `DOSSIER_PASSWORD` and `DOSSIER_ADMIN_EMAIL` (defaulting to `"admin"`) when no users exist, assign pre-existing single-tenant data to that administrator, and idempotently reconcile orphaned `userId = ""` tenant rows on startup without overwriting existing per-user keys.
@@ -33,26 +33,34 @@ The system SHALL automatically provision an initial `ADMIN` user from `DOSSIER_P
 - **THEN** the system idempotently deduplicates and reassigns those rows to their matching user (by profile email where unambiguous, else the initial `ADMIN` user) while preserving global settings and built-in themes
 
 ### Requirement: One-time invite link onboarding
-The system SHALL allow an invited user with a valid, unexpired invite token to set their password and sign in without public self-registration, recording `lastSignInAt` when the invitation is accepted.
+The system SHALL allow an invited user with a valid, unexpired invite token to set their password and sign in without public self-registration, recording `lastSignInAt` on acceptance and storing password-reset tokens separately from administrator invite tokens.
 
 #### Scenario: Accepting a valid invite token
-- **WHEN** a visitor opens `/login/invite?token=<token>` with a valid, unexpired token and submits a new password
-- **THEN** the system saves the user's password hash, clears the invite token so it cannot be reused, sets `User.lastSignInAt` to the current timestamp, and starts an authenticated session
+- **WHEN** a visitor opens `/login/invite?token=<token>` with a valid, unexpired invite or reset token and submits a new password
+- **THEN** the system saves the user's password hash, clears both invite and reset tokens so neither can be reused, sets `User.lastSignInAt` to the current timestamp, and starts an authenticated session
 
 #### Scenario: Expired or invalid invite token
-- **WHEN** a visitor opens or submits an expired or unknown invite token
-- **THEN** the system refuses password setup and displays an error instructing them to ask an administrator for a new invite link
+- **WHEN** a visitor opens or submits an expired or unknown invite or reset token
+- **THEN** the system refuses password setup and displays an error instructing them to request a new reset link or ask an administrator for a new invite link
+
+#### Scenario: Password reset request while an administrator invite is pending
+- **WHEN** an unauthenticated visitor submits a password-reset request on `/login` for an account that still has an unexpired administrator invite token
+- **THEN** the system issues a separate time-limited reset token without invalidating the administrator's pending 7-day invite token
 
 ### Requirement: Strict per-user data isolation
-The system SHALL isolate all user-owned database records, child relational records, PDF print renders, held downloads, `/data` backup and download directories, MCP sessions, exports, imports, and user settings by `userId` so each user can only access or mutate their own data plus built-in themes (`builtIn = true`).
+The system SHALL isolate all user-owned database records, child relational records, PDF print renders, held downloads, `/data` backup and download directories, MCP sessions, exports, imports, browser draft storage, and user settings by `userId` so each user can only access or mutate their own data plus built-in themes (`builtIn = true`).
 
 #### Scenario: User queries or mutates data across async boundaries
 - **WHEN** an authenticated user loads any `(app)` page (via SSR or client-side navigation), prints or downloads PDFs, runs Server Actions, connects Gmail/Calendar, uses the MCP connector, or exports/imports data
 - **THEN** the active user's `userId` context is bound before any query executes, persists across all `await` boundaries, and restricts parent and child records exclusively to that user's `userId` plus shared built-in themes
 
 #### Scenario: Background schedules execute per user
-- **WHEN** background schedules or manual syncs run (job runner, finished-job and paste retention sweeper, Gmail inbox sync, daily job agent, portal catalog notifications, archive sweep, startups refresh)
-- **THEN** each user's work executes within their own `userId` context and per-user concurrency lock so one user's active scan or sync never blocks or leaks state to another user
+- **WHEN** background schedules or manual syncs run (job runner, finished-job and paste retention sweeper, Gmail inbox sync, nightly backups, daily job agent, portal catalog notifications, archive sweep, startups refresh)
+- **THEN** each user's work executes within their own `userId` context, fair round-robin job dispatch, per-user Gmail interval gating, and fault-isolated backup loop so one user's load, interval, or failure never starves or skips another user
+
+#### Scenario: Shared browser tab sign-out isolates unsaved application drafts
+- **WHEN** User A starts an unsaved application draft on `/new`, signs out in the same browser tab, and User B signs in and opens `/new`
+- **THEN** User B starts with an empty `/new` form and cannot see User A's unsaved browser draft
 
 ### Requirement: Self-service account management
 The system SHALL provide an authenticated `Settings → Account` section (`?section=account`) where any user can view their read-only login identifier (`email`/username), role, and key policy, update their own display name (`User.name`), and change their own password by providing their current password and a new password of at least 8 characters.
@@ -102,3 +110,14 @@ The system SHALL reject any tenant or child-record database operation when `user
 #### Scenario: MCP OAuth discovery and per-user tool execution
 - **WHEN** an MCP client discovers OAuth metadata, registers a client, completes `/oauth/authorize` as an authenticated user with the connector enabled, and calls `/api/mcp`
 - **THEN** OAuth discovery succeeds when at least one active user has enabled the connector, custom redirects are validated against the authorizing user, tokens carry `uid`, and `/api/mcp` runs strictly in that user's context
+
+### Requirement: Outbound SSRF protection on user notification channels
+The system SHALL prevent non-admin users (`role = USER`) from configuring, testing, or delivering `WEBHOOK`, `NTFY`, or `EMAIL` (SMTP) notification channels targeting loopback, link-local, cloud-metadata, or RFC1918 private-network addresses, while continuing to allow local/private targets for `ADMIN` users.
+
+#### Scenario: Standard user configures or tests a private-network notification target
+- **WHEN** an authenticated user with `role = USER` attempts to save, test, or trigger a webhook, ntfy server, or SMTP host resolving to a loopback, private, link-local, or metadata IP
+- **THEN** the system rejects the target with a clear error message before opening any outbound connection to the internal host
+
+#### Scenario: Administrator configures a self-hosted private-network notification target
+- **WHEN** an authenticated user with `role = ADMIN` saves or tests a webhook, ntfy server, or SMTP host on a private LAN or Docker network
+- **THEN** the system permits and delivers notifications to that target

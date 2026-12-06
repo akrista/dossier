@@ -234,23 +234,25 @@ export function DataSection({
             </>
           }
         />
-        <DataRow
-          title="Keep task data for"
-          description="What the AI was given and wrote for a task: a posting, your resume's text, drafts you didn't turn into an application. It's kept for reloads and Undo, then deleted. Applications keep their own documents until you delete them."
-          action={
-            <Select
-              aria-label="Keep task data for"
-              value={retention}
-              onChange={(event) => changeRetention(Number(event.target.value))}
-            >
-              {JOB_RETENTION_OPTIONS.map((option) => (
-                <option key={option.hours} value={option.hours}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
-          }
-        />
+        {isAdmin && (
+          <DataRow
+            title="Keep task data for"
+            description="What the AI was given and wrote for a task: a posting, your resume's text, drafts you didn't turn into an application. It's kept for reloads and Undo, then deleted. Applications keep their own documents until you delete them."
+            action={
+              <Select
+                aria-label="Keep task data for"
+                value={retention}
+                onChange={(event) => changeRetention(Number(event.target.value))}
+              >
+                {JOB_RETENTION_OPTIONS.map((option) => (
+                  <option key={option.hours} value={option.hours}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            }
+          />
+        )}
         {isAdmin && (
           <div className="flex flex-col gap-2 border-t border-line py-4">
             <Toggle

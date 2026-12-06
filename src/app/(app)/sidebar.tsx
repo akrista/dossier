@@ -1,8 +1,7 @@
-import { LogOut, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import Link from "next/link";
 
 import { BrandMark } from "@/components/brand-mark";
-import { signOut } from "@/lib/auth/actions";
 import type { Release } from "@/lib/releases";
 import type { ColorScheme } from "@/lib/ui-preferences";
 
@@ -11,6 +10,7 @@ import { NavLinks, type ApplicationsNav } from "./nav-links";
 import type { ProfilesNav } from "./sidebar-profiles";
 import { CoffeeLink, DiscordLink, RepositoryLink } from "./repository-link";
 import { SidebarFrame } from "./sidebar-frame";
+import { SignOutButton } from "./sign-out-button";
 import { ThemeToggle } from "./theme-toggle";
 import { UpdateNotice } from "./update-notice";
 
@@ -117,18 +117,7 @@ export function Sidebar({
           <span className="truncate text-xs font-medium">{userName}</span>
           <span className="truncate text-[11px] text-muted">{desktop ? "On this computer" : "Self-hosted"} · v{currentVersion}</span>
         </span>
-        {!desktop && (
-          <form action={signOut}>
-            <button
-              type="submit"
-              aria-label="Sign out"
-              title="Sign out"
-              className="grid size-[26px] place-items-center rounded-control text-muted hover:bg-hover hover:text-ink"
-            >
-              <LogOut size={15} aria-hidden="true" />
-            </button>
-          </form>
-        )}
+        {!desktop && <SignOutButton />}
       </div>
     </SidebarFrame>
   );

@@ -11,7 +11,15 @@ import { prisma } from "@/lib/prisma";
 // Backups (E10-6, E10-7): per-user exports written to DOSSIER_DATA_DIR/backups/<userId>.
 // They never hold the API key in plain text.
 
-export type BackupReason = "before-import" | "nightly";
+export type BackupReason = "before-import" | "nightly" | "manual";
+
+export function isSafeBackupSegment(segment: string): boolean {
+  return segment === "_root" || /^[a-zA-Z0-9_-]{1,128}$/.test(segment);
+}
+
+export function isSafeBackupFileName(name: string): boolean {
+  return /^dossier-backup-[a-zA-Z0-9._-]+\.json$/.test(name) && !name.includes("..");
+}
 
 function safeUserSegment(userId: string): string {
   if (!userId) {
@@ -76,6 +84,29 @@ export async function listAllNightlyBackups(): Promise<{ filePath: string; name:
         const filePath = path.join(subDir, name);
         const info = await stat(filePath).catch(() => null);
         if (info) results.push({ filePath, name, modified: info.mtime });
+      }
+    }
+  }
+  return results.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+}
+
+/** Lists all backup files (`nightly`, `before-import`, `manual`) across `_root` and per-user folders, newest first. */
+export async function listAllBackups(): Promise<{ dirSegment: string; name: string; modified: Date; sizeBytes: number }[]> {
+  const root = backupsRootDir();
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const results: { dirSegment: string; name: string; modified: Date; sizeBytes: number }[] = [];
+  for (const entry of entries) {
+    if (entry.isFile() && isSafeBackupFileName(entry.name)) {
+      const filePath = path.join(root, entry.name);
+      const info = await stat(filePath).catch(() => null);
+      if (info?.isFile()) results.push({ dirSegment: "_root", name: entry.name, modified: info.mtime, sizeBytes: info.size });
+    } else if (entry.isDirectory() && isSafeBackupSegment(entry.name) && entry.name !== "_root") {
+      const subDir = path.join(root, entry.name);
+      const subFiles = (await readdir(subDir).catch(() => [])).filter(isSafeBackupFileName);
+      for (const name of subFiles) {
+        const filePath = path.join(subDir, name);
+        const info = await stat(filePath).catch(() => null);
+        if (info?.isFile()) results.push({ dirSegment: entry.name, name, modified: info.mtime, sizeBytes: info.size });
       }
     }
   }

@@ -118,10 +118,25 @@ describe("Multi-user MCP OAuth discovery, per-user redirect validation, and uid-
       // Issuing a code without a bound userId fails closed in strict mode.
       await expect(issueCode(carlosChecked)).rejects.toThrow("The MCP connector is off.");
 
-      // Disabling Carlos immediately revokes his access and refresh tokens without affecting Admin.
-      await prisma().user.update({ where: { id: "u-carlos" }, data: { disabledAt: new Date() } });
+      // Incrementing sessionVersion (Force sign-out) immediately revokes MCP access and refresh tokens even while password and account stay active.
+      await prisma().user.update({ where: { id: "u-carlos" }, data: { sessionVersion: { increment: 1 } } });
       expect(await verifyAccessToken(refreshed.access_token)).toBeNull();
       await expect(refresh({ refreshToken: refreshed.refresh_token, clientId })).rejects.toThrow("invalid or has expired");
+
+      // Re-authorizing at the new sessionVersion issues valid tokens again until disabled.
+      const codeAfterRevoke = await runWithUserId("u-carlos", () => issueCode(carlosChecked));
+      const pairAfterRevoke = await exchangeCode({
+        code: codeAfterRevoke,
+        clientId,
+        redirectUri: "https://mcp.carlos.example/callback",
+        verifier,
+      });
+      expect((await verifyAccessToken(pairAfterRevoke.access_token))?.userId).toBe("u-carlos");
+
+      // Disabling Carlos immediately revokes his access and refresh tokens without affecting Admin.
+      await prisma().user.update({ where: { id: "u-carlos" }, data: { disabledAt: new Date() } });
+      expect(await verifyAccessToken(pairAfterRevoke.access_token)).toBeNull();
+      await expect(refresh({ refreshToken: pairAfterRevoke.refresh_token, clientId })).rejects.toThrow("invalid or has expired");
     });
   });
 });

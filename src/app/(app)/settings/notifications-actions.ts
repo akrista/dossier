@@ -6,6 +6,7 @@ import { action, ActionError } from "@/lib/action";
 import { CHANNEL_TYPES, configSchemas } from "@/lib/notifications/channels";
 import { EVENT_NAMES } from "@/lib/notifications/events";
 import { sendTest } from "@/lib/notifications/notify";
+import { SendError } from "@/lib/notifications/send";
 import { deleteChannel, listDeliveries, regenerateWebhookSecret, resumeChannel, saveChannel, setChannelEvent, setOnlyNew, webhookSecret } from "@/lib/notifications/store";
 
 // Settings → Notifications (E26, #416–#418): channels, the grid and the
@@ -31,7 +32,12 @@ export const saveNotificationChannel = action(
     const parsed = configSchemas[type].safeParse(config);
     if (!parsed.success) throw new ActionError(parsed.error.issues[0].message);
     if (type === "WEBHOOK" && secret.action !== "keep") throw new ActionError("A webhook's secret is made by Dossier: regenerate it instead.");
-    return saveChannel({ id: channelId, type, name, config: parsed.data, secret });
+    try {
+      return await saveChannel({ id: channelId, type, name, config: parsed.data, secret });
+    } catch (error) {
+      if (error instanceof SendError) throw new ActionError(error.message);
+      throw error;
+    }
   },
 );
 

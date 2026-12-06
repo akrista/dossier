@@ -26,6 +26,7 @@ import { upgradeGuideUrlFor } from "@/lib/releases";
 import { appVersion } from "@/lib/version";
 import { prisma } from "@/lib/prisma";
 import { loadProfileName } from "@/lib/profile-data";
+import { loadUserQuotaOverview } from "@/lib/quotas/overview";
 import { scoringProblem } from "@/lib/scoring";
 import { loadScoringConfig, scoringView } from "@/lib/scoring/config";
 import { agentCoversOf } from "@/lib/settings";
@@ -64,20 +65,24 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   const allowGlobalKeys = session.allowGlobalKeys ?? (isStrictTenantMode() ? false : true);
   const params = await searchParams;
   const section = settingsSectionFromParam(params.section);
-  const [settings, globalSettings, status, aiView] = await Promise.all([
+  const needsQuotaOverview = section === "ai" || section === "scoring" || section === "jobs";
+  const [settings, globalSettings, status, aiView, quotaOverview] = await Promise.all([
     loadSettings(),
     loadGlobalSettings(),
     loadSettingsStatus(),
     section === "ai" ? loadAiSettingsView() : null,
+    needsQuotaOverview ? loadUserQuotaOverview() : Promise.resolve(undefined),
   ]);
   const effectiveKeyPreference =
-    section === "ai" || section === "jobs" || section === "account"
+    section === "ai" || section === "scoring" || section === "jobs" || section === "account"
       ? (session.keyPreference ?? globalSettings.keyPreference ?? KeyPreference.USER_FIRST)
       : KeyPreference.USER_FIRST;
   const hasPersonalKey =
     section === "ai"
       ? Boolean(settings.apiKeyEnc)
-      : Boolean(settings.jsearchKeyEnc || (settings.adzunaAppId && settings.adzunaKeyEnc) || Object.keys(settings.portalKeysEnc).length > 0);
+      : section === "scoring"
+        ? Boolean(settings.typesafeKeyEnc || settings.decisionsKeyEnc || settings.openrouterScoringKeyEnc)
+        : Boolean(settings.jsearchKeyEnc || (settings.adzunaAppId && settings.adzunaKeyEnc) || Object.keys(settings.portalKeysEnc).length > 0);
 
   return (
     <SettingsScreen
@@ -85,10 +90,10 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
       status={status}
       aside={aiView ? <AiDataFlows initial={{ provider: aiView.provider, baseUrl: aiView.baseUrl }} /> : section === "jobs" ? <PortalCatalog /> : undefined}
     >
-      {(section === "ai" || section === "jobs") && (
+      {(section === "ai" || section === "scoring" || section === "jobs") && (
         <p role="note" className="rounded-card border border-line-card bg-card px-4 py-3 text-meta text-muted">
           {!allowGlobalKeys
-            ? `Your account requires your own API key (BYOK). Add your personal key below to use ${section === "ai" ? "AI features" : "job search sources that require a key"}.`
+            ? `Your account requires your own API key (BYOK). Add your personal key below to use ${section === "ai" ? "AI features" : section === "scoring" ? "dedicated scoring models" : "job search sources that require a key"}.`
             : effectiveKeyPreference === KeyPreference.GLOBAL_FIRST
               ? `Key policy: Global key first (${KeyPreference.GLOBAL_FIRST}). Requests use the server's global key first${hasPersonalKey ? " and automatically fail over to your personal key if the global key fails." : ". You can optionally add a personal fallback key below."}`
               : `Key policy: Personal key first (${KeyPreference.USER_FIRST}). ${hasPersonalKey ? "Requests use your personal key first and automatically fail over to the server's global key on error." : "No personal key saved — requests currently use the server's global key when configured."}`}
@@ -98,13 +103,13 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         <SettingsOverview status={status} />
       ) : aiView ? (
         <>
-          <AiProviderSection initial={aiView} />
+          <AiProviderSection initial={aiView} quotaOverview={quotaOverview} />
           <AiBehaviour initial={{ creativity: settings.creativity, strict: settings.strict, showDiff: settings.showDiff, dailyNoteAi: settings.dailyNoteAi }} />
         </>
       ) : section === "jobs" ? (
-        <JobSearchSection initial={await jobSearchViewWithUpdates()} archiveDays={settings.archiveAfterDays} />
+        <JobSearchSection initial={await jobSearchViewWithUpdates()} archiveDays={settings.archiveAfterDays} quotaOverview={quotaOverview} />
       ) : section === "scoring" ? (
-        <ScoringSection initial={scoringView(await loadScoringConfig())} />
+        <ScoringSection initial={scoringView(await loadScoringConfig())} quotaOverview={quotaOverview} />
       ) : section === "agent" ? (
         <AgentSection
           initial={{

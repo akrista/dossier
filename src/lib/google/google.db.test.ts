@@ -27,7 +27,7 @@ import { encryptSecret, GOOGLE_TOKEN } from "@/lib/secrets";
 
 import { googleConnection, saveGoogleAccount } from "./account";
 import { sendApplicationEmail, sendReply } from "./send";
-import { syncInbox } from "./sync";
+import { scheduledCheck, shortestConfiguredGmailInterval, syncInbox } from "./sync";
 
 const prisma = () => db.client!;
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
@@ -368,5 +368,53 @@ describe("the inbox check (E15-3)", () => {
     expect(raw).toContain("Subject: Re: Application");
     expect(raw).toContain("In-Reply-To: <m1@mail.example>");
     expect(await prisma().emailMessage.findUniqueOrThrow({ where: { id: reply.id } })).toMatchObject({ handledAt: expect.any(Date) });
+  });
+
+  it("gates scheduledCheck per user against each user's own gmailInterval and honors intervals up to 120 minutes", async () => {
+    const { runUnscoped, runWithUserId } = await import("@/lib/auth/user-context");
+    const t0 = new Date("2026-10-18T10:00:00.000Z");
+
+    await runUnscoped(async () => {
+      await prisma().googleAccount.deleteMany();
+      await prisma().user.createMany({
+        data: [
+          { id: "u-alice", email: "alice@example.com", passwordHash: "h" },
+          { id: "u-bob", email: "bob@example.com", passwordHash: "h" },
+        ],
+      });
+    });
+
+    await runWithUserId("u-bob", async () => {
+      await saveGoogleAccount({ email: "bob@gmail.com", refreshToken: "rt-bob", scopes: "openid email https://www.googleapis.com/auth/gmail.readonly" });
+      await prisma().setting.create({ data: { key: "gmailInterval", value: "120" } });
+      await prisma().googleAccount.update({ where: { id: "google" }, data: { lastSyncAt: t0, historyId: "200" } });
+    });
+    expect(await shortestConfiguredGmailInterval()).toBe(120);
+
+    await runWithUserId("u-alice", async () => {
+      await saveGoogleAccount({ email: "alice@gmail.com", refreshToken: "rt-alice", scopes: "openid email https://www.googleapis.com/auth/gmail.readonly" });
+      await prisma().setting.create({ data: { key: "gmailInterval", value: "5" } });
+      await prisma().googleAccount.update({ where: { id: "google" }, data: { lastSyncAt: t0, historyId: "200" } });
+    });
+    expect(await shortestConfiguredGmailInterval()).toBe(5);
+
+    // 10 minutes later: Alice (interval 5m) is due and syncs; Bob (interval 120m) is skipped.
+    const t10 = new Date(t0.getTime() + 10 * 60_000);
+    await scheduledCheck(t10);
+
+    const [aliceAfter10, bobAfter10] = await runUnscoped(() =>
+      Promise.all([
+        prisma().googleAccount.findUniqueOrThrow({ where: { id: "u-alice" } }),
+        prisma().googleAccount.findUniqueOrThrow({ where: { id: "u-bob" } }),
+      ]),
+    );
+    expect(aliceAfter10.lastSyncAt!.getTime()).toBeGreaterThan(t0.getTime());
+    expect(bobAfter10.lastSyncAt!.toISOString()).toBe(t0.toISOString());
+
+    // 121 minutes after t0: Bob is now due and syncs too.
+    const t121 = new Date(t0.getTime() + 121 * 60_000);
+    await scheduledCheck(t121);
+    const bobAfter121 = await runUnscoped(() => prisma().googleAccount.findUniqueOrThrow({ where: { id: "u-bob" } }));
+    expect(bobAfter121.lastSyncAt!.getTime()).toBeGreaterThan(t0.getTime());
   });
 });

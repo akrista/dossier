@@ -3,8 +3,12 @@ import "server-only";
 import nodemailer from "nodemailer";
 import { z } from "zod";
 
-import { env } from "@/lib/env";
+import { env, type Env } from "@/lib/env";
 import { logServerError } from "@/lib/log";
+import { prisma } from "@/lib/prisma";
+import { decryptSecret, SecretUnreadable, SMTP_KEY } from "@/lib/secrets";
+import type { SettingsData } from "@/lib/settings";
+import { loadGlobalSettings } from "@/lib/settings-data";
 import { requestOrigin } from "@/lib/settings-views";
 
 const TIMEOUT_MS = 15_000;
@@ -14,14 +18,103 @@ export type InviteEmailResult =
   | { sent: true }
   | { sent: false; reason: "not-configured" | "not-email" | "failed"; error?: string };
 
+export type InviteSmtpPassState = "set" | "env" | "none" | "unreadable";
+
+export type InviteSmtpView = {
+  host: string;
+  port: number;
+  user: string;
+  from: string;
+  source: "app" | "env" | "none";
+  passState: InviteSmtpPassState;
+};
+
+export type InviteSmtpConfig = {
+  host: string;
+  port: number;
+  user?: string;
+  pass: string;
+  from: string;
+};
+
+type SavedSmtp = Pick<SettingsData, "smtpHost" | "smtpPort" | "smtpUser" | "smtpPassEnc" | "smtpFrom">;
+type SmtpEnv = Pick<Env, "DOSSIER_SMTP_HOST" | "DOSSIER_SMTP_PORT" | "DOSSIER_SMTP_USER" | "DOSSIER_SMTP_PASS" | "DOSSIER_SMTP_FROM">;
+
+/** Resolves saved global SMTP settings first, falling back to `DOSSIER_SMTP_*` environment variables. */
+export function resolveInviteSmtp(
+  saved: SavedSmtp | null,
+  source: SmtpEnv,
+  secret?: string,
+): { config: InviteSmtpConfig | null; view: InviteSmtpView } {
+  if (saved?.smtpHost) {
+    const host = saved.smtpHost;
+    const port = saved.smtpPort ?? source.DOSSIER_SMTP_PORT ?? 587;
+    const user = saved.smtpUser ?? undefined;
+    const from = saved.smtpFrom ?? user ?? "";
+    let pass = "";
+    let passState: InviteSmtpPassState = "none";
+    if (saved.smtpPassEnc) {
+      try {
+        pass = decryptSecret(SMTP_KEY, saved.smtpPassEnc, secret);
+        passState = "set";
+      } catch (error) {
+        if (!(error instanceof SecretUnreadable)) throw error;
+        passState = "unreadable";
+      }
+    }
+    const config = host && from && passState !== "unreadable" ? { host, port, user, pass, from } : null;
+    return {
+      config,
+      view: { host, port, user: user ?? "", from, source: "app", passState },
+    };
+  }
+
+  if (source.DOSSIER_SMTP_HOST) {
+    const host = source.DOSSIER_SMTP_HOST;
+    const port = source.DOSSIER_SMTP_PORT ?? 587;
+    const user = source.DOSSIER_SMTP_USER;
+    const pass = source.DOSSIER_SMTP_PASS ?? "";
+    const from = source.DOSSIER_SMTP_FROM ?? user ?? "";
+    const passState: InviteSmtpPassState = source.DOSSIER_SMTP_PASS ? "env" : "none";
+    const config = host && from ? { host, port, user, pass, from } : null;
+    return {
+      config,
+      view: { host, port, user: user ?? "", from, source: "env", passState },
+    };
+  }
+
+  return {
+    config: null,
+    view: { host: "", port: 587, user: "", from: "", source: "none", passState: "none" },
+  };
+}
+
+/** Loads the active invite SMTP configuration and safe metadata view (`userId = ""` first, then `env`). */
+export async function loadInviteSmtpConfig(): Promise<{ config: InviteSmtpConfig | null; view: InviteSmtpView }> {
+  let saved: SavedSmtp | null = null;
+  try {
+    if ((prisma as { setting?: unknown }).setting) {
+      saved = await loadGlobalSettings();
+    }
+  } catch {
+    saved = null;
+  }
+  return resolveInviteSmtp(saved, env);
+}
+
 /** Whether `identifier` is a deliverable email address rather than a plain username (e.g. `"admin"`). */
 export function isInviteEmailAddress(identifier: string): boolean {
   return emailAddressSchema.safeParse(identifier).success;
 }
 
-/** Whether instance-wide `DOSSIER_SMTP_*` variables are configured to send invitation emails. */
+/** Whether instance-wide `DOSSIER_SMTP_*` environment variables are configured synchronously. */
 export function isSmtpConfigured(): boolean {
   return Boolean(env.DOSSIER_SMTP_HOST && (env.DOSSIER_SMTP_FROM || env.DOSSIER_SMTP_USER));
+}
+
+/** Whether invite/password-reset SMTP is configured in either global Settings or `DOSSIER_SMTP_*`. */
+export async function isInviteSmtpConfigured(): Promise<boolean> {
+  return Boolean((await loadInviteSmtpConfig()).config);
 }
 
 async function resolvePublicOrigin(): Promise<string> {
@@ -44,10 +137,13 @@ function readableSmtpError(error: unknown): string {
   return `The SMTP server refused the invitation email${responseCode ? ` (${responseCode})` : ""}.`;
 }
 
+const UNREADABLE_SMTP_ERROR =
+  "The saved SMTP password can't be read, probably because DOSSIER_SECRET changed. Enter it again in Admin → Instance Settings.";
+
 /**
- * Emails a one-time `/login/invite?token=...` invitation link to `to` when `DOSSIER_SMTP_*`
- * is configured and `to` is a valid email address. Never throws so user creation/reset still
- * returns the copyable fallback link if delivery fails.
+ * Emails a one-time `/login/invite?token=...` invitation or reset link to `to` when
+ * global SMTP settings or `DOSSIER_SMTP_*` are configured and `to` is a valid email address.
+ * Never throws so user creation/reset still returns the copyable fallback link if delivery fails.
  */
 export async function sendInviteEmail({
   to,
@@ -68,15 +164,15 @@ export async function sendInviteEmail({
   if (!isInviteEmailAddress(recipient)) {
     return { sent: false, reason: "not-email" };
   }
-  if (!isSmtpConfigured()) {
+  const { config, view } = await loadInviteSmtpConfig();
+  if (!config) {
+    if (view.passState === "unreadable") {
+      return { sent: false, reason: "failed", error: UNREADABLE_SMTP_ERROR };
+    }
     return { sent: false, reason: "not-configured" };
   }
 
-  const host = env.DOSSIER_SMTP_HOST!;
-  const port = env.DOSSIER_SMTP_PORT ?? 587;
-  const user = env.DOSSIER_SMTP_USER;
-  const pass = env.DOSSIER_SMTP_PASS ?? "";
-  const from = env.DOSSIER_SMTP_FROM ?? user!;
+  const { host, port, user, pass, from } = config;
   const origin = await resolvePublicOrigin();
   const inviteUrl = `${origin.replace(/\/+$/, "")}${invitePath}`;
   const greetingName = name?.trim() && name.trim().toLowerCase() !== recipient.toLowerCase() ? name.trim() : "";
@@ -137,6 +233,55 @@ export async function sendInviteEmail({
     return { sent: true };
   } catch (error) {
     logServerError("invite email", error);
+    return { sent: false, reason: "failed", error: readableSmtpError(error) };
+  } finally {
+    transport.close();
+  }
+}
+
+/** Sends a test email using the active invite/password-reset SMTP configuration. */
+export async function sendTestInviteEmail({
+  to,
+  transportFactory = nodemailer.createTransport,
+}: {
+  to: string;
+  transportFactory?: typeof nodemailer.createTransport;
+}): Promise<InviteEmailResult> {
+  const recipient = to.trim();
+  if (!isInviteEmailAddress(recipient)) {
+    return { sent: false, reason: "not-email" };
+  }
+  const { config, view } = await loadInviteSmtpConfig();
+  if (!config) {
+    if (view.passState === "unreadable") {
+      return { sent: false, reason: "failed", error: UNREADABLE_SMTP_ERROR };
+    }
+    return { sent: false, reason: "not-configured" };
+  }
+
+  const { host, port, user, pass, from } = config;
+  const origin = await resolvePublicOrigin();
+  const transport = transportFactory({
+    host,
+    port,
+    secure: port === 465,
+    auth: user ? { user, pass } : undefined,
+    connectionTimeout: TIMEOUT_MS,
+    greetingTimeout: TIMEOUT_MS,
+    socketTimeout: TIMEOUT_MS,
+  });
+
+  try {
+    await transport.sendMail({
+      from,
+      to: recipient,
+      subject: "Dossier SMTP test",
+      text: `Invite and password-reset emails are working for your Dossier server (${origin}).`,
+      headers: { "X-Dossier-Event": "admin.smtp-test" },
+    });
+    return { sent: true };
+  } catch (error) {
+    logServerError("invite smtp test", error);
     return { sent: false, reason: "failed", error: readableSmtpError(error) };
   } finally {
     transport.close();

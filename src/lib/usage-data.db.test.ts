@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KeySource } from "@/generated/prisma/enums";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 import { loadUsage, recordUsage } from "./usage-data";
@@ -23,12 +24,12 @@ afterAll(async () => {
 });
 
 describe("recordUsage (#290)", () => {
-  it("keeps the task, provider, model and counts, null where the server didn't say", async () => {
+  it("keeps the task, provider, model, keySource and counts, null where the server didn't say", async () => {
     await recordUsage({ task: "extract-posting", provider: "ANTHROPIC", model: "claude-sonnet-5", input: 1_200, output: 300 });
-    await recordUsage({ task: "score-posting-jev", provider: "JEV", model: "jev-1.14.0", input: 4_000, output: null });
+    await recordUsage({ task: "score-posting-jev", provider: "JEV", model: "jev-1.14.0", keySource: KeySource.GLOBAL, input: 4_000, output: null });
     expect(await prisma().aiUsage.findMany({ orderBy: { createdAt: "asc" }, omit: { id: true, createdAt: true, userId: true } })).toEqual([
-      { task: "extract-posting", provider: "ANTHROPIC", model: "claude-sonnet-5", inputTokens: 1_200, outputTokens: 300 },
-      { task: "score-posting-jev", provider: "JEV", model: "jev-1.14.0", inputTokens: 4_000, outputTokens: null },
+      { task: "extract-posting", provider: "ANTHROPIC", model: "claude-sonnet-5", keySource: "USER", inputTokens: 1_200, outputTokens: 300 },
+      { task: "score-posting-jev", provider: "JEV", model: "jev-1.14.0", keySource: "GLOBAL", inputTokens: 4_000, outputTokens: null },
     ]);
   });
 

@@ -3,7 +3,13 @@
 // job runs; closing the tab or "+ New application" clears it. Nothing goes to
 // the server until the application is created.
 
-const KEY = "dossier:new-application";
+export const DRAFT_KEY_PREFIX = "dossier:new-application";
+const KEY = DRAFT_KEY_PREFIX;
+
+/** Builds the `sessionStorage` key for a user's `/new` draft (`dossier:new-application:<userId>` when signed in as a multi-user account). */
+export function draftKeyForUser(userId?: string): string {
+  return userId ? `${DRAFT_KEY_PREFIX}:${userId}` : DRAFT_KEY_PREFIX;
+}
 /** Bump when the draft's shape changes, so an old one is dropped rather than misread. */
 const VERSION = 2;
 
@@ -70,4 +76,35 @@ export function createDraftStore<T>(key = KEY): DraftStore<T> {
       return () => listeners.delete(listener);
     },
   };
+}
+
+const storesByKey = new Map<string, DraftStore<unknown>>();
+
+/** Returns a stable `DraftStore` instance scoped to `userId`. */
+export function getDraftStore<T>(userId?: string): DraftStore<T> {
+  const key = draftKeyForUser(userId);
+  let store = storesByKey.get(key) as DraftStore<T> | undefined;
+  if (!store) {
+    store = createDraftStore<T>(key);
+    storesByKey.set(key, store as DraftStore<unknown>);
+  }
+  return store;
+}
+
+/** Clears all `/new` draft entries from memory and `sessionStorage` (e.g. on sign-out). */
+export function clearAllDraftStorage(): void {
+  for (const store of storesByKey.values()) store.clear();
+  if (typeof window === "undefined") return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (k === DRAFT_KEY_PREFIX || k?.startsWith(`${DRAFT_KEY_PREFIX}:`)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) window.sessionStorage.removeItem(k);
+  } catch {
+    // Storage unavailable.
+  }
 }

@@ -18,11 +18,13 @@ import { Toggle } from "@/components/ui/toggle";
 import type { JobSource, JSearchHost } from "@/lib/job-search/search";
 import { FREEHIRE_URL, JSEARCH_KEY_URLS, type JobSearchSettingsView, type PortalFieldView, type PortalView } from "@/lib/job-search/sources";
 import { cn } from "@/lib/cn";
+import type { UserQuotaOverview } from "@/lib/quotas/types";
 import { ARCHIVE_DAYS, DEFAULT_ARCHIVE_DAYS } from "@/lib/settings";
 
 import { keepWithdrawnPortal, removePortal, savePortalField, savePortalKey, setPortalOn, testPortal, updatePortal, updateSettings } from "./actions";
 import { AddPortal } from "./add-portal";
 import { BrowsePortals } from "./browse-portals";
+import { SettingsQuotaStrip } from "./quota-strip";
 import { SettingsSectionIntro } from "./settings-screen";
 
 type Connection =
@@ -120,7 +122,15 @@ function InstalledActions({ portal, apply, track }: { portal: PortalView; apply:
   );
 }
 
-export function JobSearchSection({ initial, archiveDays = DEFAULT_ARCHIVE_DAYS }: { initial: JobSearchSettingsView; archiveDays?: number }) {
+export function JobSearchSection({
+  initial,
+  archiveDays = DEFAULT_ARCHIVE_DAYS,
+  quotaOverview,
+}: {
+  initial: JobSearchSettingsView;
+  archiveDays?: number;
+  quotaOverview?: UserQuotaOverview;
+}) {
   const track = useTrackSave();
   const [view, setView] = useState(initial);
   const [days, setDays] = useState(archiveDays);
@@ -168,6 +178,7 @@ export function JobSearchSection({ initial, archiveDays = DEFAULT_ARCHIVE_DAYS }
             ))}
           </Select>
         </Card>
+        {quotaOverview && <SettingsQuotaStrip section="jobs" overview={quotaOverview} />}
       </div>
     </>
   );

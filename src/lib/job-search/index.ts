@@ -3,10 +3,9 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import { logServerError } from "@/lib/log";
-
 import { adapterFor as portalAdapterFor, portalVersion } from "@/lib/portals/adapters";
-
 import type { PortalFields } from "@/lib/portals/engine";
+import { recordPortalUsage } from "@/lib/quotas";
 
 import type { RequestContext } from "./adapter";
 import { cached, remember } from "./cache";
@@ -58,6 +57,9 @@ export async function searchPostings(
   const hit = cached<SearchPage>(key);
   if (hit) return hit;
   const found = await logged(() => adapter.search(query, credentials, next, context));
+  if (context.keySource) {
+    await recordPortalUsage({ portal: source, keySource: context.keySource });
+  }
   // Postings clearly for another level go (public issue 59); ones that don't say stay.
   const page = { ...found, postings: found.postings.filter((posting) => fitsExperience(posting, query)) };
   remember(key, page);

@@ -13,7 +13,8 @@ vi.mock("@/lib/env", () => ({ env }));
 vi.mock("@/lib/settings-views", () => ({ requestOrigin: async () => "http://localhost:3000" }));
 vi.spyOn(console, "error").mockImplementation(() => {});
 
-import { isInviteEmailAddress, isSmtpConfigured, sendInviteEmail } from "./invite-email";
+import { encryptSecret, SMTP_KEY } from "@/lib/secrets";
+import { isInviteEmailAddress, isSmtpConfigured, resolveInviteSmtp, sendInviteEmail, sendTestInviteEmail } from "./invite-email";
 
 beforeEach(() => {
   env.DOSSIER_PUBLIC_URL = "https://dossier.notakrista.com";
@@ -101,5 +102,62 @@ describe("sendInviteEmail", () => {
       error: "The SMTP server rejected the configured username or password.",
     });
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("prefers saved global SMTP settings encrypted with SMTP_KEY over DOSSIER_SMTP_* and marks rotated secrets unreadable", async () => {
+    const secret = "s".repeat(40);
+    const enc = encryptSecret(SMTP_KEY, "ui-smtp-pass", secret);
+    const resolved = resolveInviteSmtp(
+      {
+        smtpHost: "smtp.fastmail.com",
+        smtpPort: 587,
+        smtpUser: "ops@example.com",
+        smtpPassEnc: enc,
+        smtpFrom: '"Ops" <ops@example.com>',
+      },
+      env,
+      secret,
+    );
+    expect(resolved).toEqual({
+      config: {
+        host: "smtp.fastmail.com",
+        port: 587,
+        user: "ops@example.com",
+        pass: "ui-smtp-pass",
+        from: '"Ops" <ops@example.com>',
+      },
+      view: {
+        host: "smtp.fastmail.com",
+        port: 587,
+        user: "ops@example.com",
+        from: '"Ops" <ops@example.com>',
+        source: "app",
+        passState: "set",
+      },
+    });
+
+    const unreadable = resolveInviteSmtp(
+      {
+        smtpHost: "smtp.fastmail.com",
+        smtpPort: 587,
+        smtpUser: "ops@example.com",
+        smtpPassEnc: enc,
+        smtpFrom: '"Ops" <ops@example.com>',
+      },
+      env,
+      "x".repeat(40),
+    );
+    expect(unreadable.config).toBeNull();
+    expect(unreadable.view.passState).toBe("unreadable");
+
+    // sendTestInviteEmail uses active SMTP transport cleanly
+    const sendMail = vi.fn().mockResolvedValue({ messageId: "test-1" });
+    const close = vi.fn();
+    const testResult = await sendTestInviteEmail({
+      to: "ops@example.com",
+      transportFactory: vi.fn().mockReturnValue({ sendMail, close }) as never,
+    });
+    expect(testResult).toEqual({ sent: true });
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ subject: "Dossier SMTP test", to: "ops@example.com" }));
   });
 });

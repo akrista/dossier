@@ -9,6 +9,7 @@ import { lastKnownTimeZone } from "@/lib/time-zone";
 
 import { channelSummary, configSchemas, ntfyWarning, type ChannelConfig, type ChannelType, type ChannelView, type DeliveryView, type NtfyConfig } from "./channels";
 import { EVENT_NAMES, EVENTS, eventOn, type EventName } from "./events";
+import { isNonAdminNotificationCaller, SendError, verifyNonAdminChannelTarget } from "./send";
 
 // Settings → Notifications' channels (E26-2) and grid (E26-3): what the
 // screen shows, never a secret but the webhook's when asked to copy it.
@@ -71,7 +72,12 @@ export type SecretChange = { action: "keep" } | { action: "set"; value: string }
  * signing secret here. Each event starts at its default.
  */
 export async function saveChannel(input: { id?: string; type: ChannelType; name: string; config: ChannelConfig; secret: SecretChange }): Promise<ChannelView> {
-  const config = configSchemas[input.type].parse(input.config) as Prisma.InputJsonValue;
+  const validated = configSchemas[input.type].parse(input.config);
+  if (isNonAdminNotificationCaller()) {
+    const problem = await verifyNonAdminChannelTarget(input.type, validated);
+    if (problem) throw new SendError(problem);
+  }
+  const config = validated as Prisma.InputJsonValue;
   const secretEnc =
     input.secret.action === "set"
       ? encryptSecret(NOTIFICATION_SECRET, input.secret.value)

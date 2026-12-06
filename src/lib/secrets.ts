@@ -28,6 +28,8 @@ export const OPENROUTER_SCORING_KEY: SecretKind = { purpose: "openrouter-scoring
 export const GOOGLE_TOKEN: SecretKind = { purpose: "google-token-encryption", associatedData: "dossier google token v1" };
 /** The Google OAuth client's secret, entered in Settings → Google. */
 export const GOOGLE_CLIENT_SECRET: SecretKind = { purpose: "google-client-secret-encryption", associatedData: "dossier google client secret v1" };
+/** Instance-wide invite and password-reset SMTP password, entered in Admin → Instance Settings. */
+export const SMTP_KEY: SecretKind = { purpose: "smtp-secret-encryption", associatedData: "dossier invite smtp secret v1" };
 
 const VERSION = "v1";
 const IV_BYTES = 12;

@@ -13,8 +13,13 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
-const ai = vi.hoisted(() => ({ provider: "LOCAL" }));
-vi.mock("@/lib/ai/config", () => ({ loadAiConfig: async () => ({ provider: ai.provider }) }));
+const ai = vi.hoisted(() => ({ provider: "LOCAL", byUser: new Map<string, string>() }));
+vi.mock("@/lib/ai/config", async () => {
+  const { currentUserId } = await import("@/lib/auth/user-context");
+  return {
+    loadAiConfig: async () => ({ provider: ai.byUser.get(currentUserId()) ?? ai.provider }),
+  };
+});
 vi.spyOn(console, "error").mockImplementation(() => {});
 vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -64,6 +69,7 @@ const release = (name: string) => eventually(async () => {
 beforeEach(async () => {
   await resetDatabase(prisma());
   ai.provider = "LOCAL";
+  ai.byUser.clear();
 });
 afterAll(() => prisma().$disconnect());
 
@@ -249,6 +255,57 @@ describe("the job runner", () => {
       await release("AliceQueue");
       await eventually(async () => {
         expect((await runWithUserId("u-alice", () => getJob(aliceQueued)))?.status).toBe("DONE");
+      });
+    });
+  });
+
+  it("dispatches jobs fairly across users and honors per-user hosted BYOK concurrency even when global AI is LOCAL", async () => {
+    await prisma().user.createMany({
+      data: [
+        { id: "u-alice", email: "alice@example.com", passwordHash: "h", allowGlobalKeys: false },
+        { id: "u-bob", email: "bob@example.com", passwordHash: "h", allowGlobalKeys: false },
+      ],
+    });
+    // Global/default remains LOCAL (1), while Alice and Bob each have hosted BYOK providers (3).
+    ai.provider = "LOCAL";
+    ai.byUser.set("u-alice", "OPENAI");
+    ai.byUser.set("u-bob", "ANTHROPIC");
+
+    await withStrictTenantMode(async () => {
+      const a1 = await runWithUserId("u-alice", () => startJob(gated, { name: "Fair-A1", fail: "no" }));
+      const a2 = await runWithUserId("u-alice", () => startJob(gated, { name: "Fair-A2", fail: "no" }));
+      const a3 = await runWithUserId("u-alice", () => startJob(gated, { name: "Fair-A3", fail: "no" }));
+      const a4 = await runWithUserId("u-alice", () => startJob(gated, { name: "Fair-A4", fail: "no" }));
+
+      // Hosted BYOK concurrency allows 3 simultaneous jobs despite global provider being LOCAL.
+      await eventually(async () => {
+        expect((await runWithUserId("u-alice", () => getJob(a1)))?.status).toBe("RUNNING");
+        expect((await runWithUserId("u-alice", () => getJob(a2)))?.status).toBe("RUNNING");
+        expect((await runWithUserId("u-alice", () => getJob(a3)))?.status).toBe("RUNNING");
+      });
+      expect((await runWithUserId("u-alice", () => getJob(a4)))?.status).toBe("QUEUED");
+
+      // Bob arrives after Alice's backlog (a4) is already waiting.
+      const b1 = await runWithUserId("u-bob", () => startJob(gated, { name: "Fair-B1", fail: "no" }));
+      expect((await runWithUserId("u-bob", () => getJob(b1)))?.status).toBe("QUEUED");
+
+      // Releasing one of Alice's running jobs gives the freed slot to Bob (0 running) ahead of Alice's queued a4 (2 running).
+      await release("Fair-A1");
+      await eventually(async () => {
+        expect((await runWithUserId("u-bob", () => getJob(b1)))?.status).toBe("RUNNING");
+      });
+      expect((await runWithUserId("u-alice", () => getJob(a4)))?.status).toBe("QUEUED");
+
+      await release("Fair-B1");
+      await eventually(async () => {
+        expect((await runWithUserId("u-alice", () => getJob(a4)))?.status).toBe("RUNNING");
+      });
+      await release("Fair-A2");
+      await release("Fair-A3");
+      await release("Fair-A4");
+      await eventually(async () => {
+        expect((await runWithUserId("u-bob", () => getJob(b1)))?.status).toBe("DONE");
+        expect((await runWithUserId("u-alice", () => getJob(a4)))?.status).toBe("DONE");
       });
     });
   });

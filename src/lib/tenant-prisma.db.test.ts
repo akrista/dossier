@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
-import { DocumentKind, VersionCause } from "@/generated/prisma/enums";
+import { DocumentKind, KeySource, VersionCause } from "@/generated/prisma/enums";
 import { runUnscoped, runWithUserId, TenantContextError, withStrictTenantMode } from "@/lib/auth/user-context";
 import { createTestClient, resetDatabase } from "@/test/db";
 
@@ -13,6 +13,8 @@ describe("tenant-prisma fail-closed and child-model isolation", () => {
   it("fails closed with TenantContextError when userId is empty outside runUnscoped in strict mode", async () => {
     await withStrictTenantMode(async () => {
       await expect(db.application.findMany()).rejects.toBeInstanceOf(TenantContextError);
+      await expect(db.portalUsage.findMany()).rejects.toBeInstanceOf(TenantContextError);
+      await expect(db.quotaSnapshot.findMany()).rejects.toBeInstanceOf(TenantContextError);
       await expect(db.document.findMany()).rejects.toBeInstanceOf(TenantContextError);
       await expect(db.theme.findMany()).rejects.toBeInstanceOf(TenantContextError);
       await expect(db.googleAccount.findMany()).rejects.toBeInstanceOf(TenantContextError);
@@ -130,6 +132,47 @@ describe("tenant-prisma fail-closed and child-model isolation", () => {
       expect(await db.document.count()).toBe(1);
       expect(await db.postingFind.count()).toBe(1);
       expect(await db.agentCandidateSearch.count()).toBe(1);
+    });
+  });
+
+  it("isolates PortalUsage and QuotaSnapshot per user while keeping global QuotaSnapshot (userId = '') separate", async () => {
+    await runUnscoped(async () => {
+      await db.quotaSnapshot.upsert({
+        where: { userId_scope: { userId: "", scope: "portal:JSEARCH" } },
+        create: { userId: "", scope: "portal:JSEARCH", remaining: 800, limit: 1000, unit: "requests" },
+        update: { remaining: 800 },
+      });
+    });
+
+    await runWithUserId("alice", async () => {
+      await db.portalUsage.create({ data: { portal: "JSEARCH", keySource: KeySource.USER } });
+      await db.portalUsage.create({ data: { portal: "ADZUNA", keySource: KeySource.GLOBAL } });
+      await db.quotaSnapshot.upsert({
+        where: { scope: "portal:JSEARCH" } as never,
+        create: { scope: "portal:JSEARCH", remaining: 42, limit: 200, unit: "requests" },
+        update: { remaining: 42 },
+      });
+    });
+
+    await runWithUserId("bob", async () => {
+      expect(await db.portalUsage.findMany()).toEqual([]);
+      expect(await db.quotaSnapshot.findMany()).toEqual([]);
+      expect(await db.quotaSnapshot.findUnique({ where: { scope: "portal:JSEARCH" } as never })).toBeNull();
+      await db.portalUsage.deleteMany();
+      await db.quotaSnapshot.deleteMany();
+    });
+
+    await runWithUserId("alice", async () => {
+      expect(await db.portalUsage.count()).toBe(2);
+      const snap = await db.quotaSnapshot.findUnique({ where: { scope: "portal:JSEARCH" } as never });
+      expect(snap?.remaining).toBe(42);
+    });
+
+    await runUnscoped(async () => {
+      const globalSnap = await db.quotaSnapshot.findUnique({
+        where: { userId_scope: { userId: "", scope: "portal:JSEARCH" } },
+      });
+      expect(globalSnap?.remaining).toBe(800);
     });
   });
 });

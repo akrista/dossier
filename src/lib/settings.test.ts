@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { DateFormat } from "@/generated/prisma/enums";
 
-import { DATE_FORMATS, formatDocumentDate, settingsFromRows, settingValue, type SettingsData } from "./settings";
+import { DATE_FORMATS, formatDocumentDate, hasAnyQuotaCap, parseQuotaPolicy, settingsFromRows, settingValue, type QuotaPolicy, type SettingsData } from "./settings";
 
 const date = new Date(Date.UTC(2026, 8, 7));
 
@@ -36,6 +36,9 @@ describe("stored settings", () => {
       apiKeyEnc: null,
       openrouterDataCollection: null,
       keyPreference: "USER_FIRST",
+      byokQuotas: null,
+      globalPoolQuotas: null,
+      defaultUserShareQuotas: null,
       aiTimeoutSeconds: null,
       creativity: "BALANCED",
       strict: true,
@@ -95,6 +98,11 @@ describe("stored settings", () => {
       announcementsDismissed: [],
       googleClientId: null,
       googleClientSecretEnc: null,
+      smtpHost: null,
+      smtpPort: null,
+      smtpUser: null,
+      smtpPassEnc: null,
+      smtpFrom: null,
       gmailRead: true,
       gmailScope: "known",
       gmailInterval: 10,
@@ -172,6 +180,61 @@ describe("the job agent's settings (E16)", () => {
     ]);
     expect(odd).not.toHaveProperty("agentQuery");
     expect(odd).toMatchObject({ agentRuns: [], agentHour: 7, agentMinScore: 70, agentMaxScores: 15, agentMaxDrafts: 3 });
+  });
+});
+
+describe("quota settings schemas", () => {
+  it("parses and round-trips byokQuotas, globalPoolQuotas, and defaultUserShareQuotas", () => {
+    const byok: QuotaPolicy = {
+      aiDailyTokens: 100_000,
+      aiMonthlyTokens: 2_000_000,
+      scoringDailyCalls: 50,
+      scoringMonthlyCalls: null,
+      portalDailySearches: null,
+      portalMonthlySearches: null,
+      portals: { JSEARCH: { dailySearches: null, monthlySearches: 200 } },
+    };
+    const globalPool: QuotaPolicy = {
+      aiDailyTokens: 500_000,
+      aiMonthlyTokens: 10_000_000,
+      scoringDailyCalls: 200,
+      scoringMonthlyCalls: 5_000,
+      portalDailySearches: 100,
+      portalMonthlySearches: 2_000,
+      portals: {},
+    };
+    const defaultShare: QuotaPolicy = {
+      aiDailyTokens: 25_000,
+      aiMonthlyTokens: 500_000,
+      scoringDailyCalls: 20,
+      scoringMonthlyCalls: 300,
+      portalDailySearches: 10,
+      portalMonthlySearches: 100,
+      portals: {},
+    };
+
+    const rows = [
+      { key: "byokQuotas", value: settingValue(byok)! },
+      { key: "globalPoolQuotas", value: settingValue(globalPool)! },
+      { key: "defaultUserShareQuotas", value: settingValue(defaultShare)! },
+    ];
+    const parsed = settingsFromRows(rows);
+    expect(parsed.byokQuotas).toEqual(byok);
+    expect(parsed.globalPoolQuotas).toEqual(globalPool);
+    expect(parsed.defaultUserShareQuotas).toEqual(defaultShare);
+
+    // Invalid JSON or negative caps sanitize cleanly.
+    const invalid = settingsFromRows([
+      { key: "byokQuotas", value: "{bad-json" },
+      { key: "globalPoolQuotas", value: JSON.stringify({ aiDailyTokens: -5, portalMonthlySearches: 150 }) },
+    ]);
+    expect(invalid.byokQuotas).toBeNull();
+    expect(invalid.globalPoolQuotas?.aiDailyTokens).toBeNull();
+    expect(invalid.globalPoolQuotas?.portalMonthlySearches).toBe(150);
+
+    expect(hasAnyQuotaCap(null)).toBe(false);
+    expect(parseQuotaPolicy({})).toBeNull();
+    expect(parseQuotaPolicy({ aiDailyTokens: 5000 })?.aiDailyTokens).toBe(5000);
   });
 });
 

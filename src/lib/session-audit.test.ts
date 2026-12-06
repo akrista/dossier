@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 // matcher mistake can't expose data. Server Actions go through action(),
 // route handlers through route(); these are the only exceptions.
 const SIGNED_OUT_ACTIONS = new Map([
-  // publicAction: signing in, accepting an invite, and the same through the form's own submit (#187)
-  ["src/app/login/actions.ts", ["signIn", "acceptInvite", "signInWithForm"]],
+  // publicAction: signing in, accepting an invite, requesting a password reset, and the same through the form's own submit (#187)
+  ["src/app/login/actions.ts", ["signIn", "acceptInvite", "requestPasswordReset", "acceptInviteWithForm", "signInWithForm"]],
   ["src/lib/auth/actions.ts", ["signOut"]], // only clears the cookie
 ]);
 const ACTION_WRAPPERS = new Set(["action", "adminAction"]);

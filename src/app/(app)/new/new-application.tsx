@@ -20,7 +20,7 @@ import { openPendingTab, sendPendingTab } from "@/lib/claude-tab";
 
 import { addGapSkill, fetchPostingText, handOffToClaude, savePostingForLater, startReadingPosting, startScoringPosting, startWritingApplication } from "./actions";
 import { AlreadySent } from "./already-sent";
-import { createDraftStore } from "./draft-store";
+import { getDraftStore } from "./draft-store";
 import { PasteStep, type StartFrom } from "./paste-step";
 import { ReviewStep } from "./review-step";
 import type { GapAnswer } from "../applications/[id]/fit-column";
@@ -93,8 +93,6 @@ function detailsFrom(extracted: Extracted): Details {
 
 const EMPTY_DETAILS: Details = { title: "", company: "", role: "", location: "", mode: "", salary: "", deadline: "" };
 
-// One draft per tab, in sessionStorage (E7-7); none while rendering on the server.
-const draftStore = typeof window === "undefined" ? null : createDraftStore<Draft>();
 const noStore = () => () => {};
 
 const LEAVE_WARNING = "Leave now? I'll stop reading the posting.";
@@ -136,6 +134,8 @@ function useLeaveGuard(active: boolean, onLeave: () => void) {
 }
 
 export type NewApplicationProps = {
+  /** Signed-in user ID so `sessionStorage` drafts stay isolated across accounts sharing a browser tab. */
+  userId?: string;
   /** Whether an AI provider is set up; without one, the page points to Settings. */
   aiReady: boolean;
   /** The Claude connector is on and Dossier has no usable AI model: a Claude chat writes it instead (#221). */
@@ -171,6 +171,7 @@ function pushStep(step: UrlStep) {
 
 /** The new application flow (E7): paste → read → review → create. */
 export function NewApplication({
+  userId,
   aiReady,
   writeInClaude = false,
   samplePosting,
@@ -184,6 +185,7 @@ export function NewApplication({
   roles = {},
   docLanguage = null,
 }: NewApplicationProps) {
+  const draftStore = typeof window === "undefined" ? null : getDraftStore<Draft>(userId);
   const [initial] = useState<Draft>(() => ({
     step: "paste",
     posting: "",
@@ -233,7 +235,7 @@ export function NewApplication({
     if (!fresh) return;
     draftStore?.clear();
     router.replace("/new");
-  }, [fresh, router]);
+  }, [draftStore, fresh, router]);
   // E14-8: a posting from Find jobs replaces the tab's draft, as "+ New
   // application" would, at the paste step, to check before reading it.
   useEffect(() => {
@@ -247,7 +249,7 @@ export function NewApplication({
           : "Only the start of this posting came through. Paste the rest from the posting's page, then read it.",
     );
     router.replace("/new");
-  }, [fromPosting, initial, router]);
+  }, [draftStore, fromPosting, initial, router]);
   const [starting, setStarting] = useState(false);
   const [fetching, setFetching] = useState(false);
   // "Already sent it?" (public #129), open under the paste step.
@@ -363,7 +365,7 @@ export function NewApplication({
     () => () => {
       if (leaving.current) draftStore?.clear();
     },
-    [],
+    [draftStore],
   );
 
   // E31-4: the Draft is made on the server at once, and its documents are written into it there; it opens straight away.

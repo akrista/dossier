@@ -1,6 +1,6 @@
 import "server-only";
 
-import { KeyPreference } from "@/generated/prisma/enums";
+import { KeyPreference, KeySource } from "@/generated/prisma/enums";
 import type { OpenRouterDataCollection } from "@/lib/ai/provider-options";
 import { getUserContext } from "@/lib/auth/user-context";
 import { env, type Env } from "@/lib/env";
@@ -29,6 +29,8 @@ export type ScoringConfig = {
   openrouterModel: string;
   /** OpenRouter's `provider.data_collection` policy for scoring; defaults to `"deny"`. */
   openrouterDataCollection?: OpenRouterDataCollection;
+  /** Whether dedicated scoring calls bill the user's BYOK key or a shared global key. */
+  keySource?: KeySource;
 };
 
 const FROM_ENV: Record<NonNullable<Env["DOSSIER_SCORER"]>, Scorer> = { ai: "AI", jev: "JEV", "openai-decisions": "DECISIONS", openrouter: "OPENROUTER" };
@@ -102,13 +104,77 @@ export function resolveUserScoringConfig(
     userSettings.scorer ??
     globalSettings.scorer ??
     (source.DOSSIER_SCORER ? FROM_ENV[source.DOSSIER_SCORER] : "AI");
+  const primaryKeyState = keys[scorer]?.keyState;
   return {
     scorer,
     saved: userSettings.scorer !== null || globalSettings.scorer !== null,
     keys,
     openrouterModel: userSettings.openrouterScoringModel ?? globalSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
     openrouterDataCollection: userSettings.openrouterScoringDataCollection ?? globalSettings.openrouterScoringDataCollection ?? "deny",
+    keySource: primaryKeyState === "env" ? KeySource.GLOBAL : KeySource.USER,
   };
+}
+
+/**
+ * Resolves an ordered `[primary, secondary]` scoring configuration chain for a user,
+ * honoring `allowGlobalKeys` and `keyPreference` (`USER_FIRST` vs `GLOBAL_FIRST`) across
+ * dedicated scoring keys (`JEV`, `DECISIONS`, `OPENROUTER`).
+ */
+export function resolveUserScoringConfigChain(
+  userSettings: SavedKeys,
+  globalSettings: (SavedKeys & { keyPreference?: KeyPreference }) | null,
+  source: KeyEnv,
+  options: { allowGlobalKeys?: boolean; keyPreference?: KeyPreference | null; scorer?: Scorer; secret?: string } = {},
+): ScoringConfig[] {
+  const allowGlobalKeys = options.allowGlobalKeys ?? true;
+  const primary = resolveUserScoringConfig(userSettings, globalSettings, source, options);
+  const target = options.scorer ?? primary.scorer;
+  if (!allowGlobalKeys || !globalSettings || !SCORER_INFO[target].key) {
+    return [primary];
+  }
+
+  const preference = options.keyPreference ?? globalSettings.keyPreference ?? KeyPreference.USER_FIRST;
+  const userConfig = resolveScoringConfig(userSettings, {}, options.secret);
+  const globalConfig = resolveScoringConfig(globalSettings, source, options.secret);
+  const uKey = userConfig.keys[target] ?? { key: null, keyState: "none" as const };
+  const gKey: ScorerKeyConfig = globalConfig.keys[target]
+    ? { key: globalConfig.keys[target]!.key, keyState: globalConfig.keys[target]!.key ? "env" : "none" }
+    : { key: null, keyState: "none" };
+
+  if (preference === KeyPreference.GLOBAL_FIRST) {
+    if (!gKey.key || !uKey.key || uKey.key === gKey.key) {
+      return [{ ...primary, keySource: gKey.key ? KeySource.GLOBAL : KeySource.USER }];
+    }
+    return [
+      {
+        ...primary,
+        keySource: KeySource.GLOBAL,
+        openrouterModel: globalSettings.openrouterScoringModel ?? userSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+        openrouterDataCollection: globalSettings.openrouterScoringDataCollection ?? userSettings.openrouterScoringDataCollection ?? "deny",
+      },
+      {
+        ...primary,
+        keys: { ...primary.keys, [target]: uKey },
+        keySource: KeySource.USER,
+        openrouterModel: userSettings.openrouterScoringModel ?? globalSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+        openrouterDataCollection: userSettings.openrouterScoringDataCollection ?? globalSettings.openrouterScoringDataCollection ?? "deny",
+      },
+    ];
+  }
+
+  if (uKey.keyState === "none" || !gKey.key || gKey.key === uKey.key) {
+    return [{ ...primary, keySource: primary.keys[target]?.keyState === "env" ? KeySource.GLOBAL : KeySource.USER }];
+  }
+  return [
+    { ...primary, keySource: KeySource.USER },
+    {
+      ...primary,
+      keys: { ...primary.keys, [target]: gKey },
+      keySource: KeySource.GLOBAL,
+      openrouterModel: globalSettings.openrouterScoringModel ?? userSettings.openrouterScoringModel ?? OPENROUTER_SCORING_MODEL,
+      openrouterDataCollection: globalSettings.openrouterScoringDataCollection ?? userSettings.openrouterScoringDataCollection ?? "deny",
+    },
+  ];
 }
 
 /** The scoring configuration in effect right now. */
@@ -125,6 +191,27 @@ export async function loadScoringConfig(): Promise<ScoringConfig> {
   return resolveUserScoringConfig(userSettings, globalSettings, env, {
     allowGlobalKeys: ctx.allowGlobalKeys,
     keyPreference: ctx.keyPreference,
+  });
+}
+
+/**
+ * The ordered `[primary, secondary]` scoring configuration chain in effect right now,
+ * enabling automatic failover between personal BYOK and shared global scoring keys.
+ */
+export async function loadScoringConfigChain(scorer?: Scorer): Promise<ScoringConfig[]> {
+  const ctx = getUserContext();
+  const userSettings = await loadSettings();
+  if (!ctx.allowGlobalKeys) {
+    return [resolveScoringConfig(userSettings, {})];
+  }
+  if (!ctx.userId) {
+    return [resolveScoringConfig(userSettings, env)];
+  }
+  const globalSettings = await loadGlobalSettings().catch(() => null);
+  return resolveUserScoringConfigChain(userSettings, globalSettings, env, {
+    allowGlobalKeys: ctx.allowGlobalKeys,
+    keyPreference: ctx.keyPreference,
+    scorer,
   });
 }
 

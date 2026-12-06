@@ -195,6 +195,13 @@ describe("Keep task data for", () => {
     expect(toast).toHaveBeenCalledWith("You seem to be offline.");
     expect(screen.getByRole("combobox", { name: "Keep task data for" })).toHaveDisplayValue("24 hours");
   });
+
+  it("hides Keep task data for and Nightly backups from non-admin users", () => {
+    render(<DataSection jobRetentionHours={24} hasApiKey={false} exportName="x.json" backups={backups} isAdmin={false} />);
+    expect(screen.queryByRole("combobox", { name: "Keep task data for" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Nightly backups" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Export everything" })).toBeInTheDocument();
+  });
 });
 
 describe("Delete everything (E10-8)", () => {

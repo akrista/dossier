@@ -29,6 +29,8 @@ export const TENANT_MODELS = new Set([
   "emailMessage",
   "job",
   "aiUsage",
+  "portalUsage",
+  "quotaSnapshot",
   "notificationChannel",
   "notificationDelivery",
 ]);
@@ -169,6 +171,15 @@ function scopeUniqueWhere(model: string, where: AnyRecord | undefined, userId: s
     if (!compound.userId) next.userId_hash = { ...compound, userId };
   }
 
+  if (model === "quotaSnapshot" && typeof next.scope === "string" && !("userId_scope" in next)) {
+    const scope = next.scope;
+    delete next.scope;
+    next.userId_scope = { userId, scope };
+  } else if (model === "quotaSnapshot" && next.userId_scope && typeof next.userId_scope === "object") {
+    const compound = next.userId_scope as AnyRecord;
+    if (!compound.userId) next.userId_scope = { ...compound, userId };
+  }
+
   const hasCompound =
     "userId_key" in next ||
     "userId_id" in next ||
@@ -177,7 +188,8 @@ function scopeUniqueWhere(model: string, where: AnyRecord | undefined, userId: s
     "userId_source_externalId_profileId" in next ||
     "userId_dedupeKey" in next ||
     "userId_gmailId" in next ||
-    "userId_hash" in next;
+    "userId_hash" in next ||
+    "userId_scope" in next;
 
   if (!hasCompound && !("userId" in next)) {
     next.userId = userId;
@@ -205,6 +217,12 @@ function scopeModelArgs(model: string, op: string, rawArgs: unknown): unknown {
           const id = where.id;
           delete where.id;
           where.userId_id = { userId: typeof where.userId === "string" ? where.userId : userId, id };
+          delete where.userId;
+          args.where = where;
+        } else if (model === "quotaSnapshot" && typeof where.scope === "string" && !("userId_scope" in where)) {
+          const scope = where.scope;
+          delete where.scope;
+          where.userId_scope = { userId: typeof where.userId === "string" ? where.userId : userId, scope };
           delete where.userId;
           args.where = where;
         }
